@@ -4,7 +4,7 @@
 export const APP_NAME = "스텔노트 알림";
 export const APP_NAME_EN = "StelNote Bot";
 export const DISCLAIMER =
-  "스텔노트(StelNote) 팬 커뮤니티 도구에서 제공하는 비공식 봇이며, 주식회사 스텔라이브와 공식적인 관련이 없습니다.";
+  "스텔노트(StelNote) 팬 커뮤니티 도구에서 제공하는 비공식 봇이며, 공식 서비스와 관련이 없습니다.";
 export const API_BASE = "https://stelnote-api.stelnote.workers.dev";
 export const SITE_URL = "https://panda-lror7l.github.io/stelnote/";
 export const SOURCE_URL = "https://github.com/panda-lror7l/stelnote-bot";
