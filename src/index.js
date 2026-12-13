@@ -133,9 +133,13 @@ export default {
 
   async scheduled(event, env, ctx) {
     ctx.waitUntil(
-      runWatch({ env }).catch(() => {
-        // 실패는 다음 주기에 다시 시도합니다.
-      })
+      runWatch({ env })
+        .then((result) => {
+          console.log("watch", JSON.stringify(result));
+        })
+        .catch((error) => {
+          console.error("watch failed", error && error.message ? error.message : String(error));
+        })
     );
   },
 };
