@@ -1,0 +1,261 @@
+// 디스코드 임베드 모양. 색은 멤버 상징색을 씁니다.
+
+import { DISCLAIMER, NOTICE_MEMBERS, SOURCE_URL, findMember, memberColor, memberName } from "./config.js";
+import { clampLines, elapsedText, numberText, timeAgo, timeFull, truncate } from "./format.js";
+
+export const COLOR = {
+  ok: 0x57f287,
+  warn: 0xfee75c,
+  error: 0xed4245,
+  neutral: 0x8b95a1,
+  live: 0xff4d4f,
+  notice: 0x5865f2,
+};
+
+export const FOOTER = { text: "스텔노트 · 비공식 팬 도구" };
+
+function baseEmbed(color) {
+  return { color, footer: FOOTER };
+}
+
+export function errorEmbed(text, { title = "처리하지 못했어요" } = {}) {
+  return {
+    title,
+    description: truncate(text, 900),
+    color: COLOR.error,
+    footer: FOOTER,
+  };
+}
+
+function tagsText(tags) {
+  const list = Array.isArray(tags) ? tags : [];
+  return list.length ? list.map((tag) => `\`${tag}\``).join(" ") : "";
+}
+
+/** /상태 — 전체 현황. */
+export function statusEmbed(payload, { now = Date.now() } = {}) {
+  const rows = Array.isArray(payload.members) ? payload.members : [];
+  const live = rows.filter((row) => row.status === "LIVE");
+  const offAir = rows.filter((row) => row.status === "OFF_AIR_NOTICE");
+  const standby = rows.filter((row) => row.status !== "LIVE" && row.status !== "OFF_AIR_NOTICE");
+
+  const blocks = [];
+  if (live.length) {
+    const lines = live.map((row) => {
+      const info = row.live || {};
+      const bits = [`**[${truncate(info.title || "방송 중", 60)}](${row.chzzkUrl})**`];
+      if (info.category) bits.push(truncate(info.category, 20));
+      bits.push(`시청자 ${numberText(info.viewers)}명`);
+      const elapsed = elapsedText(info.openedAt, now);
+      if (elapsed) bits.push(elapsed);
+      return `• **${row.memberName}** — ${bits.join(" · ")}`;
+    });
+    blocks.push(`🔴 **생방송 중 · ${live.length}명**\n${lines.join("\n")}`);
+  }
+
+  if (offAir.length) {
+    const lines = offAir.map((row) => {
+      const notice = row.notice || {};
+      const link = notice.url ? `[${truncate(notice.title || "공지", 70)}](${notice.url})` : truncate(notice.title || "공지", 70);
+      const when = notice.timestamp ? ` · ${timeAgo(notice.timestamp, now)}` : "";
+      return `• **${row.memberName}** — ${link}${when}`;
+    });
+    blocks.push(`🌙 **오늘 일정 공지 · ${offAir.length}명**\n${lines.join("\n")}`);
+  }
+
+  if (standby.length) {
+    const names = standby.map((row) => row.memberName).join(" · ");
+    blocks.push(`⚪ **아직 소식 없음 · ${standby.length}명**\n${truncate(names, 900)}`);
+  }
+
+  if (!blocks.length) blocks.push("지금은 확인할 수 있는 상태가 없어요.");
+
+  const summary = payload.summary || {};
+  return {
+    title: "📡 오늘의 방송 상태",
+    description: clampLines(blocks, 4000, "\n\n"),
+    color: live.length ? COLOR.live : COLOR.notice,
+    footer: { text: `생방 ${summary.live || 0} · 일정공지 ${summary.offAirNotice || 0} · 대기 ${summary.standby || 0}` },
+    timestamp: payload.checkedAt || new Date(now).toISOString(),
+  };
+}
+
+/** /상태 멤버 — 한 명만. */
+export function memberStatusEmbed(row, { now = Date.now() } = {}) {
+  const color = memberColor(row.memberId);
+  const info = row.live || {};
+  const notice = row.notice || {};
+  const embed = {
+    author: { name: row.memberName },
+    color,
+    footer: FOOTER,
+  };
+  if (row.status === "LIVE") {
+    embed.title = truncate(info.title || "방송 중", 240);
+    embed.url = row.chzzkUrl;
+    embed.description = `🔴 **생방송 중** · ${elapsedText(info.openedAt, now)}`;
+    embed.fields = [
+      { name: "카테고리", value: info.category || "-", inline: true },
+      { name: "시청자", value: `${numberText(info.viewers)}명`, inline: true },
+      { name: "시작", value: info.openedAt ? timeFull(info.openedAt) : "-", inline: true },
+    ];
+    if (info.thumbnail) embed.thumbnail = { url: info.thumbnail };
+    if (notice.url) {
+      embed.fields.push({ name: "오늘 카페 공지", value: `[${truncate(notice.title || "공지", 90)}](${notice.url})`, inline: false });
+    }
+  } else if (row.status === "OFF_AIR_NOTICE") {
+    embed.title = "🌙 오늘 일정 공지가 있어요";
+    embed.description = notice.url
+      ? `[${truncate(notice.title || "공지", 200)}](${notice.url})`
+      : truncate(notice.title || "공지", 400);
+    embed.fields = [
+      { name: "태그", value: tagsText(notice.tags) || "-", inline: true },
+      { name: "올라온 시각", value: notice.timestamp ? timeAgo(notice.timestamp, now) : "-", inline: true },
+      { name: "치지직", value: `[채널 열기](${row.chzzkUrl})`, inline: true },
+    ];
+  } else {
+    embed.title = "⚪ 아직 방송 소식이 없어요";
+    embed.description = "오늘 올라온 일정 공지가 없고, 지금은 치지직에 켜져 있지 않아요.";
+    embed.fields = [{ name: "치지직", value: `[채널 열기](${row.chzzkUrl})`, inline: true }];
+  }
+  return embed;
+}
+
+/** /공지 보기 — 최신 목록. */
+export function noticesEmbed(payload, { now = Date.now(), label = "" } = {}) {
+  const notices = Array.isArray(payload.notices) ? payload.notices : [];
+  if (!notices.length) {
+    return {
+      title: "📭 새로 올라온 공지가 없어요",
+      description: label ? `${label} 조건에 맞는 글이 없습니다.` : "조건에 맞는 최근 글이 없습니다.",
+      color: COLOR.neutral,
+      footer: FOOTER,
+    };
+  }
+  const lines = notices.map((notice) => {
+    const tags = tagsText(notice.tags);
+    const head = tags ? `${tags} ` : "";
+    const title = `**[${truncate(notice.title || "(제목 없음)", 90)}](${notice.url})**`;
+    const when = notice.timestamp ? ` · ${timeAgo(notice.timestamp, now)}` : "";
+    return `${head}${title}\n> ${notice.memberName}${when}`;
+  });
+  return {
+    title: label ? `📋 카페 공지 · ${label}` : "📋 카페 공지",
+    description: clampLines(lines, 4000),
+    color: COLOR.notice,
+    footer: { text: `최근 ${notices.length}건 · 스텔노트 팬 도구` },
+    timestamp: payload.updatedAt || new Date(now).toISOString(),
+  };
+}
+
+/** 새 카페 글이 올라왔을 때 웹훅으로 보내는 임베드. */
+export function noticeAlertEmbed(notice) {
+  const member = findMember(notice.memberId);
+  const embed = {
+    author: { name: notice.memberName || memberName(notice.memberId) },
+    title: truncate(notice.title || "(제목 없음)", 240),
+    url: notice.url,
+    color: memberColor(notice.memberId),
+    footer: { text: "스텔노트 카페 새 글 · 비공식 봇" },
+  };
+  const tags = tagsText(notice.tags);
+  if (tags) embed.description = tags;
+  if (notice.timestamp) embed.timestamp = notice.timestamp;
+  if (member && member.cafe) embed.fields = [{ name: "게시판", value: notice.menuName || member.name, inline: true }];
+  return embed;
+}
+
+/** 새 생방송이 켜졌을 때 보내는 임베드. */
+export function liveAlertEmbed(row, { now = Date.now() } = {}) {
+  const info = row.live || {};
+  const embed = {
+    author: { name: row.memberName },
+    title: "🔴 방송이 시작됐어요",
+    url: row.chzzkUrl,
+    color: memberColor(row.memberId, COLOR.live),
+    footer: { text: "치지직 생방송 · 비공식 봇" },
+  };
+  const lines = [`**[${truncate(info.title || "방송 중", 200)}](${row.chzzkUrl})**`];
+  const bits = [];
+  if (info.category) bits.push(truncate(info.category, 30));
+  bits.push(`시청자 ${numberText(info.viewers)}명`);
+  if (info.openedAt) bits.push(`${timeAgo(info.openedAt, now)} 시작`);
+  lines.push(bits.join(" · "));
+  embed.description = lines.join("\n");
+  if (info.thumbnail) embed.thumbnail = { url: info.thumbnail };
+  if (info.openedAt) embed.timestamp = info.openedAt;
+  return embed;
+}
+
+/** /공지 설정 결과. */
+export function setupEmbed(subscription) {
+  const member = subscription.memberId ? findMember(subscription.memberId) : null;
+  return {
+    title: "✅ 공지 알림을 걸었어요",
+    description: [
+      `이제 <#${subscription.channelId}> 채널로 새 카페 글이 올라올 때마다 알려 드려요.`,
+      "",
+      `• 대상: ${member ? `**${member.name}**` : `**전체 ${NOTICE_MEMBERS.length}명**`}`,
+      `• 범위: ${subscription.importantOnly ? "**중요 표시가 붙은 글만**" : "**모든 새 글**"} (2분마다 확인)`,
+      "",
+      "끄고 싶을 때는 `/공지 해제` 를 쓰면 돼요.",
+    ].join("\n"),
+    color: COLOR.ok,
+    footer: FOOTER,
+  };
+}
+
+/** /공지 해제 결과. */
+export function removedEmbed(channelId) {
+  return {
+    title: "🧹 공지 알림을 껐어요",
+    description: `<#${channelId}> 채널의 알림을 지웠습니다.`,
+    color: COLOR.neutral,
+    footer: FOOTER,
+  };
+}
+
+/** /공지 목록 — 이 서버에 걸린 알림. */
+export function listEmbed(subs) {
+  if (!subs.length) {
+    return {
+      title: "이 서버엔 알림이 없어요",
+      description: "`/공지 설정` 으로 채널을 고르면 새 공지를 받을 수 있어요.",
+      color: COLOR.neutral,
+      footer: FOOTER,
+    };
+  }
+  const lines = subs.map((sub) => {
+    const member = sub.memberId ? findMember(sub.memberId) : null;
+    const who = member ? member.name : "전체 멤버";
+    const only = sub.importantOnly ? " · 중요만" : "";
+    return `• <#${sub.channelId}> — ${who}${only}`;
+  });
+  return {
+    title: `🔔 이 서버의 공지 알림 ${subs.length}개`,
+    description: clampLines(lines, 4000),
+    color: COLOR.notice,
+    footer: FOOTER,
+  };
+}
+
+export function helpEmbed() {
+  return {
+    title: "스텔노트 알림",
+    description: [
+      "스텔노트(StelNote) 팬 커뮤니티 도구의 카페 공지·치지직 생방송을 디스코드로 전하는 비공식 봇이에요.",
+      "",
+      "**/공지 설정** — 채널·멤버를 골라 새 카페 글 자동 알림",
+      "**/공지 보기** — 지금 올라온 최신 공지 확인",
+      "**/공지 해제** — 그 채널의 알림 끄기",
+      "**/공지 목록** — 이 서버에 걸린 알림 확인",
+      "**/상태** — 생방송·오늘 일정 공지 한 번에",
+    ].join("\n"),
+    color: COLOR.notice,
+    footer: { text: DISCLAIMER },
+  };
+}
+
+export function sourceUrl() {
+  return SOURCE_URL;
+}

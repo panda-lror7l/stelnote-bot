@@ -1,0 +1,20 @@
+{
+  "name": "stelnote-bot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "스텔노트(StelNote) 팬 커뮤니티 도구의 비공식 디스코드 알림 봇 — 카페 공지와 치지직 생방송 알림(Cloudflare Workers + KV + Cron)",
+  "main": "src/index.js",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "register": "node scripts/register-commands.mjs",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "wrangler": "^3.114.17"
+  }
+}

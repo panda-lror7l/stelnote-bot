@@ -1,0 +1,141 @@
+// stelnote-bot — Cloudflare Worker
+//   POST /interactions  디스코드 슬래시 커맨드(Ed25519 서명 검증)
+//   GET  /              봇 소개(사람이 열어 보는 페이지)
+//   Cron */2 * * * *    새 카페 글·새 생방송을 웹훅으로 알림
+//
+// 시크릿(저장소에 두지 않고 `wrangler secret put` 으로 넣습니다)
+//   DISCORD_PUBLIC_KEY      디스코드 개발자 포털의 Public Key
+//   DISCORD_APP_ID          Application ID (늦게 붙이는 답을 보낼 때 씁니다)
+//   DISCORD_BOT_TOKEN       Bot 토큰 (웹훅 만들 때만 씁니다)
+// 변수
+//   STELNOTE_API_BASE       기본 https://stelnote-api.stelnote.workers.dev
+// 바인딩
+//   STELNOTE_KV             구독·스냅샷 저장용 KV
+//   STELNOTE_API            (선택) 같은 계정의 stelnote-api Worker 서비스 바인딩
+
+import { API_BASE, APP_NAME, APP_NAME_EN, DISCLAIMER, SITE_URL, SOURCE_URL } from "./config.js";
+import { InteractionType, deferred, patchOriginal, pong, reply, verifySignature } from "./discord.js";
+import { commandHelp, runCommand } from "./commands.js";
+import { runWatch } from "./watch.js";
+
+const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
+
+function json(body, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
+}
+
+function landingPage() {
+  return new Response(
+    `<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${APP_NAME} · ${APP_NAME_EN}</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;padding:40px 20px;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#0f1115;color:#e6e8ec;line-height:1.65}
+main{max-width:640px;margin:0 auto}
+h1{font-size:1.6rem;margin:0 0 6px}
+p{margin:10px 0}
+small{color:#9aa3af}
+code{background:#1b1f27;padding:2px 6px;border-radius:6px}
+ul{padding-left:20px}
+a{color:#8ab4f8}
+.card{background:#151922;border:1px solid #232a36;border-radius:14px;padding:18px 20px;margin:18px 0}
+</style></head><body><main>
+<h1>${APP_NAME} <small>${APP_NAME_EN}</small></h1>
+<p>카페 공지와 치지직 생방송을 디스코드로 전하는 비공식 봇입니다.</p>
+<div class="card">
+<ul>
+<li><code>/공지 설정</code> — 채널·멤버를 골라 새 카페 글 자동 알림</li>
+<li><code>/공지 보기</code> — 최신 공지 바로 확인</li>
+<li><code>/공지 해제</code> · <code>/공지 목록</code> — 알림 정리</li>
+<li><code>/상태</code> — 생방송과 오늘 일정 공지</li>
+</ul>
+</div>
+<p><a href="${SITE_URL}">스텔 노트 열기</a> · <a href="${SOURCE_URL}">소스</a></p>
+<p><small>${DISCLAIMER}</small></p>
+<p><small>데이터: ${API_BASE}</small></p>
+</main></body></html>`,
+    { headers: { "content-type": "text/html; charset=utf-8" } }
+  );
+}
+
+async function handleInteraction(request, env, ctx) {
+  const body = await request.text();
+  const signature = request.headers.get("x-signature-ed25519");
+  const timestamp = request.headers.get("x-signature-timestamp");
+
+  const valid = await verifySignature({
+    publicKeyHex: env.DISCORD_PUBLIC_KEY,
+    signatureHex: signature,
+    timestamp,
+    bodyBytes: new TextEncoder().encode(body),
+  });
+  if (!valid) return new Response("invalid request signature", { status: 401 });
+
+  let interaction;
+  try {
+    interaction = JSON.parse(body);
+  } catch {
+    return new Response("invalid body", { status: 400 });
+  }
+
+  if (interaction.type === InteractionType.PING) return json(pong());
+  if (interaction.type !== InteractionType.APPLICATION_COMMAND) {
+    return json(reply({ content: "지원하지 않는 상호작용이에요.", ephemeral: true }));
+  }
+
+  let result;
+  try {
+    result = await runCommand({ interaction, env });
+  } catch {
+    result = { response: reply({ content: "명령을 처리하지 못했어요. 잠시 뒤 다시 시도해 주세요.", ephemeral: true }) };
+  }
+
+  if (result && typeof result.work === "function") {
+    const work = result.work;
+    ctx.waitUntil(
+      (async () => {
+        let payload;
+        try {
+          payload = await work();
+        } catch {
+          payload = { embeds: [] , content: "처리하지 못했어요. 잠시 뒤 다시 시도해 주세요." };
+        }
+        await patchOriginal({
+          applicationId: env.DISCORD_APP_ID,
+          interactionToken: interaction.token,
+          payload,
+        });
+      })()
+    );
+  }
+
+  return json((result && result.response) || deferred());
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+
+    if (request.method === "GET" || request.method === "HEAD") {
+      if (path === "/" || path === "/index.html") return landingPage();
+      if (path === "/health") return json({ ok: true, name: APP_NAME_EN, api: API_BASE });
+      if (path === "/commands") return json({ ok: true, ...commandHelp() });
+      return json({ ok: false, error: "not_found" }, 404);
+    }
+
+    if (request.method !== "POST") return json({ ok: false, error: "method_not_allowed" }, 405);
+    if (path !== "/" && path !== "/interactions") return json({ ok: false, error: "not_found" }, 404);
+
+    return handleInteraction(request, env, ctx);
+  },
+
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(
+      runWatch({ env }).catch(() => {
+        // 실패는 다음 주기에 다시 시도합니다.
+      })
+    );
+  },
+};

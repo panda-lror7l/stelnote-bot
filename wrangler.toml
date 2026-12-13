@@ -1,0 +1,36 @@
+name = "stelnote-bot"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# 배포
+#   npx wrangler deploy
+#
+# 시크릿 (저장소에 두지 않고 한 번씩 넣습니다)
+#   npx wrangler secret put DISCORD_PUBLIC_KEY
+#   npx wrangler secret put DISCORD_APP_ID
+#   npx wrangler secret put DISCORD_BOT_TOKEN
+#
+# KV (구독 목록·최근 알림 스냅샷)
+#   npx wrangler kv namespace create STELNOTE_KV
+#   -> 나온 id 를 아래 [[kv_namespaces]] 에 넣습니다.
+
+[vars]
+STELNOTE_API_BASE = "https://stelnote-api.stelnote.workers.dev"
+
+# 같은 Cloudflare 계정의 Worker 를 workers.dev 주소로 직접 부르면 1042 로 막혀서
+# 서비스 바인딩으로 부릅니다. 다른 계정에 올릴 때는 이 블록을 지우면 공개 주소로 호출합니다.
+[[services]]
+binding = "STELNOTE_API"
+service = "stelnote-api"
+
+[[kv_namespaces]]
+binding = "STELNOTE_KV"
+id = "de5e621ba1fe499e8a05f8823c0b37dd"
+
+# 2분마다 새 카페 글과 새 생방송을 확인합니다.
+[triggers]
+crons = ["*/2 * * * *"]
+
+[observability]
+enabled = true

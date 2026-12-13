@@ -1,0 +1,344 @@
+// 슬래시 커맨드 정의와 처리.
+//   /상태 [멤버]                        생방송·오늘 일정 공지
+//   /공지 설정 채널 [멤버] [중요만]     이 채널로 새 카페 글 자동 알림
+//   /공지 보기 [멤버] [중요만]          최신 공지 바로 보기
+//   /공지 해제 채널                    알림 끄기
+//   /공지 목록                         이 서버에 걸린 알림
+
+import { DISCLAIMER, MEMBERS, NOTICE_MEMBERS, WEBHOOK_NAME, findMember, memberName } from "./config.js";
+import { createChannelWebhook, deferred, deleteWebhook, readCommand, reply } from "./discord.js";
+import { getNotices, getStatus } from "./api.js";
+import {
+  deleteSubscription,
+  getSubscription,
+  listGuildSubscriptions,
+  saveSubscription,
+} from "./store.js";
+import {
+  errorEmbed,
+  listEmbed,
+  memberStatusEmbed,
+  noticesEmbed,
+  removedEmbed,
+  setupEmbed,
+  statusEmbed,
+} from "./embeds.js";
+import { ensureSnapshot } from "./watch.js";
+
+const TEXT_CHANNEL_TYPES = [0, 5];
+const CHANNEL_TYPE_NAME = { 0: "텍스트", 5: "공지", 2: "음성", 4: "카테고리", 13: "스테이지", 15: "포럼" };
+
+const memberChoices = (list) => list.map((member) => ({ name: member.name, value: member.id }));
+
+export const COMMANDS = [
+  {
+    name: "상태",
+    description: "치지직 생방송과 오늘 휴방 공지를 한 번에 봐요",
+    type: 1,
+    dm_permission: false,
+    options: [
+      {
+        type: 3,
+        name: "멤버",
+        description: "한 멤버만 자세히 보기",
+        required: false,
+        choices: memberChoices(MEMBERS),
+      },
+    ],
+  },
+  {
+    name: "공지",
+    description: "스텔노트 카페 공지 알림 설정과 조회",
+    type: 1,
+    dm_permission: false,
+    options: [
+      {
+        type: 1,
+        name: "설정",
+        description: "이 채널로 새 카페 글이 올라올 때마다 알림",
+        options: [
+          {
+            type: 7,
+            name: "채널",
+            description: "알림을 받을 채널",
+            required: true,
+            channel_types: [0, 5],
+          },
+          {
+            type: 3,
+            name: "멤버",
+            description: "이 멤버 글만 받기 (비우면 전체)",
+            required: false,
+            choices: memberChoices(NOTICE_MEMBERS),
+          },
+          {
+            type: 5,
+            name: "중요만",
+            description: "휴방·시간변경처럼 제목에 표시가 붙은 글만",
+            required: false,
+          },
+        ],
+      },
+      {
+        type: 1,
+        name: "보기",
+        description: "지금 올라온 최신 카페 공지 보기",
+        options: [
+          {
+            type: 3,
+            name: "멤버",
+            description: "이 멤버 글만 보기 (비우면 전체)",
+            required: false,
+            choices: memberChoices(NOTICE_MEMBERS),
+          },
+          {
+            type: 5,
+            name: "중요만",
+            description: "휴방·시간변경처럼 제목에 표시가 붙은 글만",
+            required: false,
+          },
+        ],
+      },
+      {
+        type: 1,
+        name: "해제",
+        description: "이 채널의 공지 알림 끄기",
+        options: [
+          {
+            type: 7,
+            name: "채널",
+            description: "알림을 끌 채널",
+            required: true,
+            channel_types: [0, 5],
+          },
+        ],
+      },
+      {
+        type: 1,
+        name: "목록",
+        description: "이 서버에 걸린 공지 알림 확인",
+      },
+    ],
+  },
+];
+
+export async function runCommand({ interaction, env, fetchImpl = fetch, now = Date.now() }) {
+  const guildId = interaction.guild_id ? String(interaction.guild_id) : "";
+  const { name, sub, options, resolved } = readCommand(interaction);
+
+  if (name === "상태") return statusCommand({ env, fetchImpl, now, options });
+  if (name === "공지") return noticeCommand({ env, fetchImpl, now, guildId, sub, options, resolved });
+
+  return { response: reply({ content: "모르는 명령이에요.", ephemeral: true }) };
+}
+
+function statusCommand({ env, fetchImpl, now, options }) {
+  const memberId = options["멤버"] ? String(options["멤버"]) : "";
+  return {
+    response: deferred(),
+    work: async () => {
+      try {
+        const data = await getStatus(env, { fetchImpl });
+        if (memberId) {
+          const row = data.members.find((item) => item.memberId === memberId);
+          if (!row) return { embeds: [errorEmbed(`${memberName(memberId)} 상태를 찾지 못했어요.`)] };
+          return { embeds: [memberStatusEmbed(row, { now })] };
+        }
+        return { embeds: [statusEmbed(data, { now })] };
+      } catch {
+        return { embeds: [errorEmbed("스텔노트 API 가 응답하지 않았어요. 잠시 뒤 다시 불러 주세요.")] };
+      }
+    },
+  };
+}
+
+function noticeCommand({ env, fetchImpl, now, guildId, sub, options, resolved }) {
+  const kv = env && env.STELNOTE_KV;
+  if (!kv) {
+    return { response: reply({ content: "저장소가 연결되지 않았어요.", ephemeral: true }) };
+  }
+
+  if (sub === "설정") return setupNotice({ env, kv, fetchImpl, now, guildId, options, resolved });
+  if (sub === "보기") return viewNotices({ env, fetchImpl, now, options });
+  if (sub === "해제") return removeNotice({ kv, fetchImpl, guildId, options });
+  if (sub === "목록") return listNotices({ kv, guildId });
+
+  return { response: reply({ content: "`/공지 설정 · 보기 · 해제 · 목록` 중에서 골라 주세요.", ephemeral: true }) };
+}
+
+function setupNotice({ env, kv, fetchImpl, now, guildId, options, resolved }) {
+  const channelId = options["채널"] ? String(options["채널"]) : "";
+  const memberId = options["멤버"] ? String(options["멤버"]) : null;
+  const importantOnly = Boolean(options["중요만"]);
+
+  if (!guildId) {
+    return { response: reply({ content: "서버 안에서만 쓸 수 있어요.", ephemeral: true }) };
+  }
+  if (!channelId) {
+    return { response: reply({ content: "알림을 받을 채널을 골라 주세요.", ephemeral: true }) };
+  }
+  if (memberId && !findMember(memberId)) {
+    return { response: reply({ content: "모르는 멤버예요.", ephemeral: true }) };
+  }
+
+  const channel = resolved && resolved.channels ? resolved.channels[channelId] : null;
+  if (channel && !TEXT_CHANNEL_TYPES.includes(channel.type)) {
+    const typeName = CHANNEL_TYPE_NAME[channel.type] || "이";
+    return {
+      response: reply({
+        content: `${typeName} 채널에는 웹훅을 만들 수 없어요. 일반 텍스트 채널을 골라 주세요.`,
+        ephemeral: true,
+      }),
+    };
+  }
+
+  return {
+    response: deferred({ ephemeral: true }),
+    work: async () => {
+      try {
+        const previous = await getSubscription(kv, guildId, channelId);
+        if (previous && previous.webhookId && previous.webhookToken) {
+          await deleteWebhook({
+            webhookId: previous.webhookId,
+            webhookToken: previous.webhookToken,
+            fetchImpl,
+          });
+        }
+
+        const created = await createChannelWebhook({
+          channelId,
+          botToken: env.DISCORD_BOT_TOKEN,
+          name: WEBHOOK_NAME,
+          fetchImpl,
+        });
+
+        if (!created.ok) {
+          if (created.status === 403) {
+            return {
+              embeds: [
+                errorEmbed(
+                  "이 채널에 웹훅을 만들 권한이 없어요. 서버 설정 → 역할에서 봇에게 **웹훅 관리** 권한을 주거나, 채널 권한에서 봇을 풀어 주세요.",
+                  { title: "권한이 모자라요" }
+                ),
+              ],
+            };
+          }
+          if (created.status === 404) {
+            return { embeds: [errorEmbed("그 채널을 찾지 못했어요. 다시 골라 주세요.")] };
+          }
+          return {
+            embeds: [
+              errorEmbed(`웹훅을 만들지 못했어요. (HTTP ${created.status})`),
+            ],
+          };
+        }
+
+        const webhook = created.body || {};
+        if (!webhook.id || !webhook.token) {
+          return { embeds: [errorEmbed("웹훅 주소를 받지 못했어요. 잠시 뒤 다시 시도해 주세요.")] };
+        }
+
+        const saved = await saveSubscription(kv, {
+          guildId,
+          channelId,
+          webhookId: webhook.id,
+          webhookToken: webhook.token,
+          memberId,
+          importantOnly,
+          createdAt: new Date(now).toISOString(),
+        });
+
+        // 첫 구독이면 지금 글들을 '이미 본 것'으로 적어 두어 지난 글이 몰려가지 않게 합니다.
+        await ensureSnapshot(env, { fetchImpl, now });
+
+        return { embeds: [setupEmbed(saved)] };
+      } catch {
+        return { embeds: [errorEmbed("설정을 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.")] };
+      }
+    },
+  };
+}
+
+function viewNotices({ env, fetchImpl, now, options }) {
+  const memberId = options["멤버"] ? String(options["멤버"]) : "";
+  const importantOnly = Boolean(options["중요만"]);
+  const label = memberId ? memberName(memberId) : importantOnly ? "중요만" : "";
+
+  return {
+    response: deferred(),
+    work: async () => {
+      try {
+        const data = await getNotices(
+          env,
+          { member: memberId || undefined, limit: 10, type: importantOnly ? "important" : undefined },
+          { fetchImpl }
+        );
+        return { embeds: [noticesEmbed(data, { now, label })] };
+      } catch {
+        return { embeds: [errorEmbed("공지를 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.")] };
+      }
+    },
+  };
+}
+
+function removeNotice({ kv, fetchImpl, guildId, options }) {
+  const channelId = options["채널"] ? String(options["채널"]) : "";
+  if (!guildId || !channelId) {
+    return { response: reply({ content: "알림을 끌 채널을 골라 주세요.", ephemeral: true }) };
+  }
+
+  return {
+    response: deferred({ ephemeral: true }),
+    work: async () => {
+      try {
+        const existing = await getSubscription(kv, guildId, channelId);
+        if (!existing) {
+          return {
+            embeds: [
+              errorEmbed(`<#${channelId}> 채널엔 걸려 있는 알림이 없어요.`),
+            ],
+          };
+        }
+        if (existing.webhookId && existing.webhookToken) {
+          await deleteWebhook({
+            webhookId: existing.webhookId,
+            webhookToken: existing.webhookToken,
+            fetchImpl,
+          });
+        }
+        await deleteSubscription(kv, guildId, channelId);
+        return { embeds: [removedEmbed(channelId)] };
+      } catch {
+        return { embeds: [errorEmbed("알림을 끄지 못했어요. 잠시 뒤 다시 시도해 주세요.")] };
+      }
+    },
+  };
+}
+
+function listNotices({ kv, guildId }) {
+  if (!guildId) {
+    return { response: reply({ content: "서버 안에서만 쓸 수 있어요.", ephemeral: true }) };
+  }
+  return {
+    response: deferred({ ephemeral: true }),
+    work: async () => {
+      try {
+        const subs = await listGuildSubscriptions(kv, guildId);
+        return { embeds: [listEmbed(subs)] };
+      } catch {
+        return { embeds: [errorEmbed("목록을 읽지 못했어요. 잠시 뒤 다시 시도해 주세요.")] };
+      }
+    },
+  };
+}
+
+export function commandHelp() {
+  return {
+    commands: COMMANDS.map((command) => ({
+      name: command.name,
+      description: command.description,
+      subcommands: (command.options || []).filter((option) => option.type === 1).map((option) => option.name),
+    })),
+    disclaimer: DISCLAIMER,
+  };
+}

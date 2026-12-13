@@ -1,0 +1,179 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  findLiveStarts,
+  findNewNotices,
+  matchesSubscription,
+  runWatch,
+} from "../src/watch.js";
+import { jsonResponse, makeFetch, makeKV, notice, statusPayload, NOW } from "./helpers.js";
+
+function sub(overrides = {}) {
+  return {
+    guildId: "900",
+    channelId: "111",
+    webhookId: "wh1",
+    webhookToken: "tok1",
+    memberId: null,
+    importantOnly: false,
+    ...overrides,
+  };
+}
+
+function envWith(kv, routes) {
+  return { STELNOTE_KV: kv, STELNOTE_API_BASE: "https://api.test", __fetch: makeFetch(routes) };
+}
+
+function recorder(response = { ok: true, status: 204 }) {
+  const sent = [];
+  const deliver = async ({ subscription, payload }) => {
+    sent.push({ channelId: subscription.channelId, payload });
+    return typeof response === "function" ? response(subscription, payload) : response;
+  };
+  deliver.sent = sent;
+  return deliver;
+}
+
+test("새 글은 이미 본 id 와 오래된 글을 빼고 고른다", () => {
+  const rows = [
+    notice({ id: 3, minutesAgo: 2 }),
+    notice({ id: 2, minutesAgo: 30 }),
+    notice({ id: 1, minutesAgo: 60 * 30 }),
+  ];
+  const fresh = findNewNotices(rows, ["2"], { now: NOW });
+  assert.deepEqual(fresh.map((row) => row.id), ["3"]);
+});
+
+test("생방 전환은 시작 시각이 달라졌을 때만 새로 본다", () => {
+  const members = [
+    { memberId: "tabi", status: "LIVE", live: { openedAt: "2026-12-13T12:50:00.000Z" } },
+    { memberId: "hina", status: "OFF_AIR_NOTICE", live: null },
+    { memberId: "rin", status: "STANDBY", live: null },
+  ];
+  const first = findLiveStarts(members, {});
+  assert.deepEqual(first.starts.map((row) => row.memberId), ["tabi"]);
+  assert.deepEqual(first.next, { tabi: "2026-12-13T12:50:00.000Z" });
+
+  const again = findLiveStarts(members, first.next);
+  assert.equal(again.starts.length, 0);
+
+  const ended = findLiveStarts(members, { tabi: "2026-12-13T10:00:00.000Z" });
+  assert.equal(ended.starts.length, 1);
+});
+
+test("구독 조건은 멤버와 중요 여부를 본다", () => {
+  const important = notice({ id: 9, tags: ["휴방"] });
+  const plain = notice({ id: 10 });
+  assert.equal(matchesSubscription(sub(), plain), true);
+  assert.equal(matchesSubscription(sub({ importantOnly: true }), plain), false);
+  assert.equal(matchesSubscription(sub({ importantOnly: true }), important), true);
+  assert.equal(matchesSubscription(sub({ memberId: "hina" }), plain), false);
+  assert.equal(matchesSubscription(sub({ memberId: "tabi" }), plain), true);
+});
+
+test("첫 실행은 지난 글을 조용히 기록만 하고 보내지 않는다", async () => {
+  const kv = makeKV({ "sub:900:111": JSON.stringify(sub()) });
+  const env = envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: 1002 }), notice({ id: 1001 })] }),
+    "/api/status": () => jsonResponse(statusPayload({ live: [{ memberId: "tabi", openedAt: "2026-12-13T12:00:00.000Z" }] })),
+  });
+  const deliver = recorder();
+
+  const result = await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+  assert.equal(deliver.sent.length, 0);
+  assert.equal(result.seeded, true);
+  assert.ok(await kv.get("state:ready"));
+  const snapshot = await kv.get("snap:notices", "json");
+  assert.deepEqual(snapshot.ids.sort(), ["1001", "1002"]);
+  const live = await kv.get("snap:live", "json");
+  assert.equal(live.live.tabi, "2026-12-13T12:00:00.000Z");
+});
+
+test("새 글이 올라오면 구독 채널로 한 번만 보낸다", async () => {
+  const kv = makeKV({
+    "sub:900:111": JSON.stringify(sub()),
+    "sub:900:222": JSON.stringify(sub({ channelId: "222", webhookId: "wh2", webhookToken: "tok2", memberId: "hina" })),
+    "sub:900:333": JSON.stringify(sub({ channelId: "333", webhookId: "wh3", webhookToken: "tok3", importantOnly: true })),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["1001"] }),
+    "snap:live": JSON.stringify({ live: {} }),
+  });
+  const env = envWith(kv, {
+    "/api/notices": () =>
+      jsonResponse({ notices: [notice({ id: 1002, memberId: "tabi", title: "저녁 9시 방송", tags: ["공지"] }), notice({ id: 1001, memberId: "hina" })] }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+  const deliver = recorder();
+
+  const result = await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+  assert.equal(result.notices, 2);
+  assert.deepEqual(deliver.sent.map((row) => row.channelId).sort(), ["111", "333"]);
+  const embed = deliver.sent[0].payload.embeds[0];
+  assert.match(embed.url, /1002/);
+  assert.equal(embed.color, 0xa9e5ff);
+
+  const snapshot = await kv.get("snap:notices", "json");
+  assert.ok(snapshot.ids.includes("1002"));
+
+  const repeat = await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver: recorder() });
+  assert.equal(repeat.notices, 0);
+});
+
+test("생방송이 켜지면 알림을 보내고, 두 시간 넘은 방송은 조용히 넘긴다", async () => {
+  const kv = makeKV({
+    "sub:900:111": JSON.stringify(sub({ memberId: "tabi" })),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["1001"] }),
+    "snap:live": JSON.stringify({ live: {} }),
+  });
+  const env = envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: 1001 })] }),
+    "/api/status": () =>
+      jsonResponse(
+        statusPayload({
+          live: [
+            { memberId: "tabi", memberName: "아라하시 타비", title: "저녁 토크", openedAt: "2026-12-13T12:58:00.000Z" },
+            { memberId: "hina", memberName: "시라유키 히나", openedAt: "2026-12-13T08:00:00.000Z" },
+          ],
+        })
+      ),
+  });
+  const deliver = recorder();
+
+  const result = await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+  assert.equal(result.lives, 1);
+  assert.equal(deliver.sent.length, 1);
+  const embed = deliver.sent[0].payload.embeds[0];
+  assert.match(embed.title, /방송이 시작됐어요/);
+  assert.match(embed.description, /저녁 토크/);
+
+  const snapshot = await kv.get("snap:live", "json");
+  assert.equal(snapshot.live.tabi, "2026-12-13T12:58:00.000Z");
+  assert.equal(snapshot.live.hina, "2026-12-13T08:00:00.000Z");
+});
+
+test("웹훅이 사라졌으면 구독을 정리한다", async () => {
+  const kv = makeKV({
+    "sub:900:111": JSON.stringify(sub()),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: [] }),
+    "snap:live": JSON.stringify({ live: {} }),
+  });
+  const env = envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: 1002 })] }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+  const deliver = recorder({ ok: false, status: 404 });
+
+  const result = await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+  assert.equal(result.removed, 1);
+  assert.equal(await kv.get("sub:900:111"), null);
+});
+
+test("구독이 없으면 API 를 부르지 않고 끝난다", async () => {
+  const kv = makeKV({ "state:ready": "2026-12-13T12:00:00.000Z" });
+  const env = envWith(kv, {});
+  const result = await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver: recorder() });
+  assert.equal(result.skipped, "no-subscriptions");
+  assert.equal(env.__fetch.calls.length, 0);
+});

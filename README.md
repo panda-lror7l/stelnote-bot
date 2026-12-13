@@ -1,0 +1,78 @@
+# 🔔 스텔노트 알림 · StelNote Bot
+
+스텔노트(StelNote) 팬 커뮤니티 도구의 **비공식 디스코드 알림 봇**입니다.
+카페에 새 글이 올라오면 디스코드로 알려 주고, 슬래시 커맨드로 지금 켜진 방송과 오늘 일정 공지를 한 번에 볼 수 있어요.
+
+**▶ 봇 초대 — <https://discord.com/oauth2/authorize?client_id=1581669770468524074&permissions=536890368&scope=bot+applications.commands>**
+
+> ⚠️ 스텔노트(StelNote) 팬 커뮤니티 도구에서 만든 비공식 봇이며, 공식 서비스와 관련이 없습니다.
+> 공지·방송 정보의 원문과 모든 권리는 각 원저작자에게 있습니다.
+
+---
+
+## ✨ 무엇을 하나요
+
+| 명령어 | 설명 |
+| --- | --- |
+| `/공지 설정 채널 [멤버] [중요만]` | 고른 채널에 **웹훅을 자동으로 만들어** 새 카페 글이 올라올 때마다 알림 |
+| `/공지 보기 [멤버] [중요만]` | 지금 올라온 최신 카페 공지를 바로 확인 |
+| `/공지 해제 채널` | 그 채널의 알림 끄기 |
+| `/공지 목록` | 이 서버에 걸린 알림과 대상 멤버 확인 |
+| `/상태 [멤버]` | 지금 켜진 방송 · 오늘 휴방/시간변경 공지 · 아직 소식 없는 멤버 |
+
+- **채널 고르기**: `/공지 설정` 은 지정한 채널에 `스텔노트 알림` 이라는 이름의 웹훅을 봇이 직접 만들고, 그 웹훅으로만 메시지를 보냅니다. 봇이 채팅을 읽지 않고, 다른 채널에는 아무것도 보내지 않습니다.
+- **멤버 좁히기**: `멤버` 를 비우면 14명 전체, 고르면 그 멤버 글만 알립니다.
+- **중요만**: 제목에 `휴방` `결방` `시간변경` `지각` `조기종료` `합방` `뱅온` `일정` `공지` 같은 표시가 붙은 글만 받습니다. 끄면 새 글 전부를 받습니다.
+- **확인 주기**: 2분마다 새 글과 새 생방송을 확인합니다(Cloudflare Cron). 같은 글은 두 번 알리지 않고, 설정한 직후 지난 글들이 한꺼번에 오지 않도록 첫 확인은 조용히 넘어갑니다.
+
+## 🔑 필요한 권한
+
+초대 링크에 들어 있는 권한은 네 가지뿐입니다.
+
+| 권한 | 쓰는 곳 |
+| --- | --- |
+| 웹훅 관리 | `/공지 설정` 에서 채널 웹훅을 만들고 지울 때 |
+| 채널 보기 | 알림을 걸 채널 확인 |
+| 메시지 보내기 | `/상태`·`/공지 보기` 응답 |
+| 링크 임베드 | 카페 글·치지직 링크를 카드로 보여 줄 때 |
+
+권한이 모자라면 `/공지 설정` 이 그 자리에서 안내합니다(서버 설정 → 역할에서 **웹훅 관리**를 켜 주세요).
+
+## 🧩 어떻게 동작하나요
+
+```
+카페 게시판 ─┐
+             ├─▶ 스텔노트 팬 API ─▶ stelnote-bot(Cloudflare Worker) ─▶ 디스코드 웹훅
+치지직 생방송 ┘                        ├ 슬래시 커맨드 (Ed25519 서명 검증)
+                                      └ KV: 알림 구독 목록 + 최근 확인 스냅샷
+```
+
+- 서버비 0원: Cloudflare Workers 무료 플랜과 Workers KV 만 씁니다. KV 쓰기는 내용이 바뀔 때만 해서 무료 한도(하루 쓰기 1,000회)를 아낍니다.
+- 알림 설정은 서버별·채널별로 KV 에 저장되고, 웹훅이 지워지거나 채널이 사라지면 다음 확인 때 자동으로 정리됩니다.
+
+## 📡 데이터
+
+- 카페 공지와 생방송 상태: [스텔노트 팬 API](https://stelnote-api.stelnote.workers.dev) (`/api/notices`, `/api/status`)
+- 원문: 멤버별 네이버 카페 게시판, 치지직 공개 채널 API
+
+## 🛠 직접 돌려 보기
+
+```bash
+npm install
+npm test                # node:test, 36개
+
+npx wrangler kv namespace create STELNOTE_KV   # 나온 id 를 wrangler.toml 에
+npx wrangler secret put DISCORD_PUBLIC_KEY
+npx wrangler secret put DISCORD_APP_ID
+npx wrangler secret put DISCORD_BOT_TOKEN
+npx wrangler deploy
+
+DISCORD_TOKEN=... DISCORD_APPLICATION_ID=... node scripts/register-commands.mjs
+```
+
+배포한 주소의 `/interactions` 를 디스코드 개발자 포털의 **Interactions Endpoint URL** 에 넣으면 끝입니다.
+`STELNOTE_API` 서비스 바인딩은 같은 Cloudflare 계정의 `stelnote-api` Worker 를 부를 때만 쓰고, 다른 계정이면 `wrangler.toml` 에서 그 블록을 지우면 공개 주소로 호출합니다.
+
+## 📄 라이선스
+
+[LICENSE](LICENSE) 참고.
