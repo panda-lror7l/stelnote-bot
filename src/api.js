@@ -26,7 +26,7 @@ async function requestJson(env, path, { fetchImpl = fetch, timeoutMs = 9000 } = 
   return await response.json();
 }
 
-/** 오늘 방송 상태(LIVE · OFF_AIR_NOTICE · STANDBY). */
+/** 오늘 방송 상태(LIVE · ENDED_TODAY · DAY_OFF · OFF_AIR_NOTICE · STANDBY). */
 export async function getStatus(env, options = {}) {
   const data = await requestJson(env, "/api/status", options);
   if (!data || !Array.isArray(data.members)) throw new Error("status payload 없음");

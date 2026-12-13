@@ -32,6 +32,24 @@ export function elapsedText(fromIso, now = Date.now()) {
   return `${hours}시간 ${minutes % 60}분째`;
 }
 
+/** "오후 8:41" 같은 짧은 시각. */
+export function timeShort(value) {
+  const seconds = toUnixSeconds(value);
+  if (seconds === null) return "";
+  return `<t:${seconds}:t>`;
+}
+
+/** 10315초를 "2시간 52분" 처럼. */
+export function durationText(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  if (total < 60) return total ? `${total}초` : "";
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  if (hours && minutes) return `${hours}시간 ${minutes}분`;
+  if (hours) return `${hours}시간`;
+  return `${minutes}분`;
+}
+
 export function truncate(text, max) {
   const value = String(text || "").replace(/\s+/g, " ").trim();
   if (value.length <= max) return value;

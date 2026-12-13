@@ -48,7 +48,7 @@ a{color:#8ab4f8}
 <li><code>/공지 설정</code> — 채널·멤버를 골라 새 카페 글 자동 알림</li>
 <li><code>/공지 보기</code> — 최신 공지 바로 확인</li>
 <li><code>/공지 해제</code> · <code>/공지 목록</code> — 알림 정리</li>
-<li><code>/상태</code> — 생방송과 오늘 일정 공지</li>
+<li><code>/상태</code> — 생방·방종·휴방·일정 공지</li>
 </ul>
 </div>
 <p><a href="${SITE_URL}">스텔 노트 열기</a> · <a href="${SOURCE_URL}">소스</a></p>

@@ -76,7 +76,7 @@ export function notice({ id, memberId = "tabi", memberName = "아라하시 타�
   };
 }
 
-export function statusPayload({ live = [], notice: offAir = [], standby = [] } = {}) {
+export function statusPayload({ live = [], ended = [], dayOff = [], schedule = [], standby = [], notice } = {}) {
   const rows = [];
   for (const row of live) {
     rows.push({
@@ -91,22 +91,62 @@ export function statusPayload({ live = [], notice: offAir = [], standby = [] } =
         thumbnail: row.thumbnail || null,
         openedAt: row.openedAt || "2026-12-13T12:50:00.000Z",
       },
+      ended: null,
       notice: null,
     });
   }
-  for (const row of offAir) {
+  for (const row of ended) {
     rows.push({
       memberId: row.memberId,
       memberName: row.memberName || row.memberId,
-      status: "OFF_AIR_NOTICE",
+      status: "ENDED_TODAY",
       chzzkUrl: `https://chzzk.naver.com/live/${row.memberId}`,
       live: null,
+      ended: {
+        title: row.title || "오늘 방송",
+        category: row.category || "토크",
+        durationSec: row.durationSec === undefined ? 3600 : row.durationSec,
+        openedAt: row.openedAt || "2026-12-13T10:50:00.000Z",
+        endedAt: row.endedAt || "2026-12-13T11:50:00.000Z",
+        url: row.url || `https://chzzk.naver.com/video/${row.videoNo || 111}`,
+        thumbnail: row.thumbnail || null,
+      },
+      notice: null,
+      noticeTag: null,
+    });
+  }
+  for (const row of dayOff.length ? dayOff : notice || []) {
+    rows.push({
+      memberId: row.memberId,
+      memberName: row.memberName || row.memberId,
+      status: "DAY_OFF",
+      chzzkUrl: `https://chzzk.naver.com/live/${row.memberId}`,
+      live: null,
+      ended: null,
       notice: {
         title: row.title || "휴방",
         url: `https://cafe.naver.com/tteokbokk1/${row.id || 1}`,
         timestamp: row.timestamp || "2026-12-13T05:00:00.000Z",
         tags: row.tags || ["휴방"],
       },
+      noticeTag: (row.tags || ["휴방"]).find((tag) => tag === "휴방" || tag === "결방") || null,
+    });
+  }
+  for (const row of schedule) {
+    rows.push({
+      memberId: row.memberId,
+      memberName: row.memberName || row.memberId,
+      status: "OFF_AIR_NOTICE",
+      chzzkUrl: `https://chzzk.naver.com/live/${row.memberId}`,
+      live: null,
+      ended: null,
+      notice: {
+        title: row.title || "일정 공지",
+        url: `https://cafe.naver.com/tteokbokk1/${row.id || 1}`,
+        timestamp: row.timestamp || "2026-12-13T05:00:00.000Z",
+        tags: row.tags || ["지각"],
+      },
+      noticeTag: null,
     });
   }
   for (const row of standby) {
@@ -116,16 +156,20 @@ export function statusPayload({ live = [], notice: offAir = [], standby = [] } =
       status: "STANDBY",
       chzzkUrl: `https://chzzk.naver.com/live/${row.memberId}`,
       live: null,
+      ended: null,
       notice: null,
     });
   }
+  const count = (status) => rows.filter((r) => r.status === status).length;
   const summary = {
     total: rows.length,
-    live: rows.filter((r) => r.status === "LIVE").length,
-    offAirNotice: rows.filter((r) => r.status === "OFF_AIR_NOTICE").length,
-    standby: rows.filter((r) => r.status === "STANDBY").length,
+    live: count("LIVE"),
+    endedToday: count("ENDED_TODAY"),
+    dayOff: count("DAY_OFF"),
+    offAirNotice: count("OFF_AIR_NOTICE"),
+    standby: count("STANDBY"),
   };
-  return { ok: true, checkedAt: "2026-12-13T13:00:00.000Z", summary, members: rows };
+  return { ok: true, checkedAt: "2026-12-13T13:00:00.000Z", day: "2026-12-13", dayStartHour: 6, summary, members: rows };
 }
 
 export const NOW = Date.parse("2026-12-13T13:00:00.000Z");

@@ -1,7 +1,7 @@
 // 디스코드 임베드 모양. 색은 멤버 상징색을 씁니다.
 
 import { DISCLAIMER, NOTICE_MEMBERS, SOURCE_URL, findMember, memberColor, memberName } from "./config.js";
-import { clampLines, elapsedText, numberText, timeAgo, timeFull, truncate } from "./format.js";
+import { clampLines, durationText, elapsedText, numberText, timeAgo, timeFull, timeShort, truncate } from "./format.js";
 
 export const COLOR = {
   ok: 0x57f287,
@@ -32,12 +32,14 @@ function tagsText(tags) {
   return list.length ? list.map((tag) => `\`${tag}\``).join(" ") : "";
 }
 
-/** /상태 — 전체 현황. */
+/** /상태 — 전체 현황. 생방·방종·휴방·일정공지·대기로 나눠 보여 줍니다. */
 export function statusEmbed(payload, { now = Date.now() } = {}) {
   const rows = Array.isArray(payload.members) ? payload.members : [];
   const live = rows.filter((row) => row.status === "LIVE");
-  const offAir = rows.filter((row) => row.status === "OFF_AIR_NOTICE");
-  const standby = rows.filter((row) => row.status !== "LIVE" && row.status !== "OFF_AIR_NOTICE");
+  const ended = rows.filter((row) => row.status === "ENDED_TODAY");
+  const dayOff = rows.filter((row) => row.status === "DAY_OFF");
+  const schedule = rows.filter((row) => row.status === "OFF_AIR_NOTICE");
+  const standby = rows.filter((row) => row.status === "STANDBY");
 
   const blocks = [];
   if (live.length) {
@@ -53,14 +55,42 @@ export function statusEmbed(payload, { now = Date.now() } = {}) {
     blocks.push(`🔴 **생방송 중 · ${live.length}명**\n${lines.join("\n")}`);
   }
 
-  if (offAir.length) {
-    const lines = offAir.map((row) => {
+  if (ended.length) {
+    const lines = ended.map((row) => {
+      const info = row.ended || {};
+      const link = info.url
+        ? `[${truncate(info.title || "다시보기", 60)}](${info.url})`
+        : truncate(info.title || "다시보기", 60);
+      const bits = [];
+      const start = timeShort(info.openedAt);
+      const end = timeShort(info.endedAt);
+      if (start && end) bits.push(`${start}~${end}`);
+      else if (end) bits.push(`${end} 종료`);
+      const length = durationText(info.durationSec);
+      if (length) bits.push(length);
+      return `• **${row.memberName}** — ${link}${bits.length ? ` · ${bits.join(" · ")}` : ""}`;
+    });
+    blocks.push(`✅ **오늘 방종 · ${ended.length}명**\n${lines.join("\n")}`);
+  }
+
+  if (dayOff.length) {
+    const lines = dayOff.map((row) => {
       const notice = row.notice || {};
       const link = notice.url ? `[${truncate(notice.title || "공지", 70)}](${notice.url})` : truncate(notice.title || "공지", 70);
       const when = notice.timestamp ? ` · ${timeAgo(notice.timestamp, now)}` : "";
       return `• **${row.memberName}** — ${link}${when}`;
     });
-    blocks.push(`🌙 **오늘 일정 공지 · ${offAir.length}명**\n${lines.join("\n")}`);
+    blocks.push(`💤 **휴방 · ${dayOff.length}명**\n${lines.join("\n")}`);
+  }
+
+  if (schedule.length) {
+    const lines = schedule.map((row) => {
+      const notice = row.notice || {};
+      const link = notice.url ? `[${truncate(notice.title || "공지", 70)}](${notice.url})` : truncate(notice.title || "공지", 70);
+      const when = notice.timestamp ? ` · ${timeAgo(notice.timestamp, now)}` : "";
+      return `• **${row.memberName}** — ${link}${when}`;
+    });
+    blocks.push(`📣 **일정 공지 · ${schedule.length}명**\n${lines.join("\n")}`);
   }
 
   if (standby.length) {
@@ -71,11 +101,19 @@ export function statusEmbed(payload, { now = Date.now() } = {}) {
   if (!blocks.length) blocks.push("지금은 확인할 수 있는 상태가 없어요.");
 
   const summary = payload.summary || {};
+  const footerBits = [
+    `생방 ${summary.live || 0}`,
+    `방종 ${summary.endedToday || 0}`,
+    `휴방 ${summary.dayOff || 0}`,
+  ];
+  if (summary.offAirNotice) footerBits.push(`일정 ${summary.offAirNotice}`);
+  footerBits.push(`대기 ${summary.standby || 0}`);
+
   return {
     title: "📡 오늘의 방송 상태",
     description: clampLines(blocks, 4000, "\n\n"),
     color: live.length ? COLOR.live : COLOR.notice,
-    footer: { text: `생방 ${summary.live || 0} · 일정공지 ${summary.offAirNotice || 0} · 대기 ${summary.standby || 0}` },
+    footer: { text: footerBits.join(" · ") },
     timestamp: payload.checkedAt || new Date(now).toISOString(),
   };
 }
@@ -103,8 +141,31 @@ export function memberStatusEmbed(row, { now = Date.now() } = {}) {
     if (notice.url) {
       embed.fields.push({ name: "오늘 카페 공지", value: `[${truncate(notice.title || "공지", 90)}](${notice.url})`, inline: false });
     }
+  } else if (row.status === "ENDED_TODAY") {
+    const info = row.ended || {};
+    embed.title = truncate(info.title || "오늘 방송을 마쳤어요", 240);
+    if (info.url) embed.url = info.url;
+    const length = durationText(info.durationSec);
+    embed.description = `✅ **오늘 방종**${length ? ` · ${length} 방송` : ""}`;
+    embed.fields = [
+      { name: "시작", value: info.openedAt ? timeFull(info.openedAt) : "-", inline: true },
+      { name: "종료", value: info.endedAt ? timeFull(info.endedAt) : "-", inline: true },
+      { name: "카테고리", value: info.category || "-", inline: true },
+    ];
+    if (info.thumbnail) embed.thumbnail = { url: info.thumbnail };
+    embed.fields.push({ name: "치지직", value: `[채널 열기](${row.chzzkUrl})`, inline: true });
+  } else if (row.status === "DAY_OFF") {
+    embed.title = "💤 오늘은 휴방이에요";
+    embed.description = notice.url
+      ? `[${truncate(notice.title || "공지", 200)}](${notice.url})`
+      : truncate(notice.title || "공지", 400);
+    embed.fields = [
+      { name: "태그", value: tagsText(notice.tags) || "-", inline: true },
+      { name: "올라온 시각", value: notice.timestamp ? timeAgo(notice.timestamp, now) : "-", inline: true },
+      { name: "치지직", value: `[채널 열기](${row.chzzkUrl})`, inline: true },
+    ];
   } else if (row.status === "OFF_AIR_NOTICE") {
-    embed.title = "🌙 오늘 일정 공지가 있어요";
+    embed.title = "📣 오늘 일정 공지가 있어요";
     embed.description = notice.url
       ? `[${truncate(notice.title || "공지", 200)}](${notice.url})`
       : truncate(notice.title || "공지", 400);
@@ -249,7 +310,7 @@ export function helpEmbed() {
       "**/공지 보기** — 지금 올라온 최신 공지 확인",
       "**/공지 해제** — 그 채널의 알림 끄기",
       "**/공지 목록** — 이 서버에 걸린 알림 확인",
-      "**/상태** — 생방송·오늘 일정 공지 한 번에",
+      "**/상태** — 생방·방종·휴방·일정 공지를 한 번에",
     ].join("\n"),
     color: COLOR.notice,
     footer: { text: DISCLAIMER },

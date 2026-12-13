@@ -10,7 +10,7 @@ import {
   statusEmbed,
   liveAlertEmbed,
 } from "../src/embeds.js";
-import { clampLines, elapsedText, timeAgo, truncate } from "../src/format.js";
+import { clampLines, durationText, elapsedText, timeAgo, truncate } from "../src/format.js";
 import { mergeSeenIds } from "../src/store.js";
 import { NOW, notice, statusPayload } from "./helpers.js";
 
@@ -95,6 +95,78 @@ test("설정·목록·오류 임베드는 짧고 읽기 쉽다", () => {
 
   const error = errorEmbed("실패");
   assert.equal(error.color, 0xed4245);
+});
+
+test("방종·휴방·일정공지·대기를 섹션으로 나눠 담는다", () => {
+  const payload = statusPayload({
+    live: [{ memberId: "lize", memberName: "아카네 리제", title: "멤버..아차차", viewers: 1200 }],
+    ended: [
+      {
+        memberId: "tabi",
+        memberName: "아라하시 타비",
+        title: "명조 공방 같이 보기 !",
+        durationSec: 10315,
+        openedAt: "2026-12-13T11:41:00.000Z",
+        endedAt: "2026-12-13T14:33:00.000Z",
+      },
+    ],
+    dayOff: [{ memberId: "hina", memberName: "시라유키 히나", title: "류방 공지", tags: ["휴방"] }],
+    schedule: [{ memberId: "rin", memberName: "아오쿠모 린", title: "오늘 30분 지각", tags: ["지각"] }],
+    standby: [{ memberId: "rang", memberName: "코가네 랑" }],
+  });
+  const embed = statusEmbed(payload, { now: NOW });
+  assertEmbedLimits(embed);
+  assert.match(embed.description, /🔴 \*\*생방송 중 · 1명\*\*/);
+  assert.match(embed.description, /✅ \*\*오늘 방종 · 1명\*\*/);
+  assert.match(embed.description, /2시간 51분/);
+  assert.match(embed.description, /https:\/\/chzzk\.naver\.com\/video\/111/);
+  assert.match(embed.description, /💤 \*\*휴방 · 1명\*\*/);
+  assert.match(embed.description, /📣 \*\*일정 공지 · 1명\*\*/);
+  assert.match(embed.description, /⚪ \*\*아직 소식 없음 · 1명\*\*/);
+  assert.match(embed.footer.text, /생방 1 · 방종 1 · 휴방 1 · 일정 1 · 대기 1/);
+});
+
+test("인원이 0명인 섹션은 빼고 footer 에 숫자로만 남긴다", () => {
+  const embed = statusEmbed(
+    statusPayload({ standby: [{ memberId: "rang", memberName: "코가네 랑" }, { memberId: "hina", memberName: "시라유키 히나" }] }),
+    { now: NOW }
+  );
+  assert.doesNotMatch(embed.description, /오늘 방종|휴방 ·|일정 공지/);
+  assert.match(embed.footer.text, /생방 0 · 방종 0 · 휴방 0 · 대기 2/);
+});
+
+test("멤버 카드는 방종·휴방·일정공지를 각각 그린다", () => {
+  const endedPayload = statusPayload({ ended: [{ memberId: "tabi", memberName: "아라하시 타비", durationSec: 7200 }] });
+  const endedEmbed = memberStatusEmbed(endedPayload.members[0], { now: NOW });
+  assertEmbedLimits(endedEmbed);
+  assert.match(endedEmbed.description, /오늘 방종/);
+  assert.match(endedEmbed.description, /2시간 방송/);
+  assert.equal(endedEmbed.color, 0xa9e5ff);
+
+  const offPayload = statusPayload({
+    dayOff: [{ memberId: "hina", memberName: "시라유키 히나", title: "류방 공지", tags: ["휴방"] }],
+  });
+  const offEmbed = memberStatusEmbed(offPayload.members[0], { now: NOW });
+  assertEmbedLimits(offEmbed);
+  assert.match(offEmbed.title, /휴방/);
+  assert.match(offEmbed.description, /류방 공지/);
+
+  const schedPayload = statusPayload({
+    schedule: [{ memberId: "rin", memberName: "아오쿠모 린", title: "오늘 30분 지각", tags: ["지각"] }],
+  });
+  const schedEmbed = memberStatusEmbed(schedPayload.members[0], { now: NOW });
+  assertEmbedLimits(schedEmbed);
+  assert.match(schedEmbed.title, /일정 공지/);
+});
+
+test("방송 길이 표기", () => {
+  assert.equal(durationText(10315), "2시간 51분");
+  assert.equal(durationText(3660), "1시간 1분");
+  assert.equal(durationText(7200), "2시간");
+  assert.equal(durationText(600), "10분");
+  assert.equal(durationText(45), "45초");
+  assert.equal(durationText(0), "");
+  assert.equal(durationText(null), "");
 });
 
 test("글자 다듬기 유틸", () => {

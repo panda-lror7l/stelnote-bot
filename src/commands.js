@@ -1,5 +1,5 @@
 // 슬래시 커맨드 정의와 처리.
-//   /상태 [멤버]                        생방송·오늘 일정 공지
+//   /상태 [멤버]                        생방송·방종·휴방·일정 공지
 //   /공지 설정 채널 [멤버] [중요만]     이 채널로 새 카페 글 자동 알림
 //   /공지 보기 [멤버] [중요만]          최신 공지 바로 보기
 //   /공지 해제 채널                    알림 끄기
@@ -33,7 +33,7 @@ const memberChoices = (list) => list.map((member) => ({ name: member.name, value
 export const COMMANDS = [
   {
     name: "상태",
-    description: "치지직 생방송과 오늘 휴방 공지를 한 번에 봐요",
+    description: "생방·방종·휴방·일정 공지를 한 번에 봐요",
     type: 1,
     dm_permission: false,
     options: [

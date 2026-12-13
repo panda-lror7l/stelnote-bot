@@ -209,9 +209,10 @@ test("/상태 는 생방·휴방·대기를 한 장에 담는다", async () => {
   assert.match(embed.title, /방송 상태/);
   assert.match(embed.description, /생방송 중 · 1명/);
   assert.match(embed.description, /저녁 토크/);
-  assert.match(embed.description, /오늘 일정 공지 · 1명/);
+  assert.match(embed.description, /휴방 · 1명/);
   assert.match(embed.description, /아직 소식 없음 · 1명/);
   assert.match(embed.footer.text, /생방 1/);
+  assert.match(embed.footer.text, /휴방 1/);
 });
 
 test("/상태 멤버 는 그 멤버 카드만 보여 준다", async () => {
