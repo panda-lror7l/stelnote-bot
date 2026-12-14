@@ -1,0 +1,243 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import worker from "../src/index.js";
+import {
+  DEFAULT_COLOR,
+  MAX_CONTENT,
+  handleBroadcast,
+  parseColor,
+  safeEqual,
+  uniqueTargets,
+} from "../src/broadcast.js";
+import { jsonResponse, makeFetch, makeKV, NOW } from "./helpers.js";
+
+const SECRET = "broadcast-secret-value";
+
+function subsIndex(rows) {
+  return JSON.stringify({
+    subscriptions: rows.map((row) => ({
+      guildId: row.guildId,
+      channelId: row.channelId,
+      webhookId: row.webhookId,
+      webhookToken: row.webhookToken,
+      memberId: null,
+      importantOnly: false,
+      createdAt: "2026-12-13T00:00:00.000Z",
+    })),
+    at: "2026-12-13T00:00:00.000Z",
+  });
+}
+
+function makeRequest(body, { secret = SECRET, raw = false } = {}) {
+  const headers = { "content-type": "application/json" };
+  if (secret !== null) headers["x-broadcast-secret"] = secret;
+  return new Request("https://bot.test/api/broadcast", {
+    method: "POST",
+    headers,
+    body: raw ? String(body) : JSON.stringify(body),
+  });
+}
+
+const noSleep = async () => {};
+
+test("BROADCAST_SECRET 이 없으면 503 — 실수로 열린 문을 만들지 않는다", async () => {
+  const response = await handleBroadcast({
+    request: makeRequest({ content: "안녕" }),
+    env: { STELNOTE_KV: makeKV({ "subs:all": subsIndex([]) }) },
+    fetchImpl: makeFetch({}),
+    sleepImpl: noSleep,
+  });
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).error, "broadcast_disabled");
+});
+
+test("시크릿이 틀리면 401 이고 웹훅은 부르지 않는다", async () => {
+  const fetchImpl = makeFetch({ "discord.com": jsonResponse({}, 204) });
+  const response = await handleBroadcast({
+    request: makeRequest({ content: "안녕" }, { secret: "nope" }),
+    env: {
+      BROADCAST_SECRET: SECRET,
+      STELNOTE_KV: makeKV({ "subs:all": subsIndex([{ guildId: "1", channelId: "11", webhookId: "a", webhookToken: "t" }]) }),
+    },
+    fetchImpl,
+    sleepImpl: noSleep,
+  });
+  assert.equal(response.status, 401);
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test("본문이 비면 400", async () => {
+  const response = await handleBroadcast({
+    request: makeRequest({ content: "   " }),
+    env: { BROADCAST_SECRET: SECRET, STELNOTE_KV: makeKV({ "subs:all": subsIndex([]) }) },
+    fetchImpl: makeFetch({}),
+    sleepImpl: noSleep,
+  });
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error, "content_required");
+});
+
+test("dryRun 이면 세기만 하고 아무 데도 보내지 않는다", async () => {
+  const fetchImpl = makeFetch({ "discord.com": jsonResponse({}, 204) });
+  const response = await handleBroadcast({
+    request: makeRequest({ content: "미리보기", dryRun: true }),
+    env: {
+      BROADCAST_SECRET: SECRET,
+      STELNOTE_KV: makeKV({
+        "subs:all": subsIndex([
+          { guildId: "1", channelId: "11", webhookId: "a", webhookToken: "t1" },
+          { guildId: "1", channelId: "12", webhookId: "b", webhookToken: "t2" },
+          { guildId: "2", channelId: "21", webhookId: "c", webhookToken: "t3" },
+        ]),
+      }),
+    },
+    fetchImpl,
+    sleepImpl: noSleep,
+  });
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.dryRun, true);
+  assert.equal(body.total, 3);
+  assert.equal(body.guilds, 2);
+  assert.equal(body.sent, 0);
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test("모든 구독 채널로 같은 임베드를 보낸다", async () => {
+  const fetchImpl = makeFetch({ "discord.com": jsonResponse({}, 204) });
+  const response = await handleBroadcast({
+    request: makeRequest({ title: "업데이트 안내", content: "첫 줄\n둘째 줄", authorName: "운영" }),
+    env: {
+      BROADCAST_SECRET: SECRET,
+      STELNOTE_KV: makeKV({
+        "subs:all": subsIndex([
+          { guildId: "1", channelId: "11", webhookId: "aaa", webhookToken: "t1" },
+          { guildId: "2", channelId: "21", webhookId: "bbb", webhookToken: "t2" },
+        ]),
+      }),
+    },
+    fetchImpl,
+    now: NOW,
+    sleepImpl: noSleep,
+  });
+
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.total, 2);
+  assert.equal(body.sent, 2);
+  assert.equal(body.failed, 0);
+
+  assert.equal(fetchImpl.calls.length, 2);
+  assert.match(fetchImpl.calls[0].url, /webhooks\/aaa\/t1$/);
+  assert.match(fetchImpl.calls[1].url, /webhooks\/bbb\/t2$/);
+
+  const payload = JSON.parse(fetchImpl.calls[0].init.body);
+  assert.equal(payload.username, "스텔노트 알림");
+  assert.match(payload.avatar_url, /logo-512\.png$/);
+  assert.deepEqual(payload.allowed_mentions, { parse: [] });
+  const embed = payload.embeds[0];
+  assert.equal(embed.title, "업데이트 안내");
+  assert.equal(embed.description, "첫 줄\n둘째 줄");
+  assert.equal(embed.color, DEFAULT_COLOR);
+  assert.equal(embed.footer.text, "스텔노트 알림 봇 · 비공식 팬 도구");
+  assert.equal(embed.timestamp, new Date(NOW).toISOString());
+  assert.equal(embed.author.name, "운영");
+});
+
+test("한 채널이 실패해도 나머지는 보내고 실패 건수를 돌려준다", async () => {
+  const fetchImpl = makeFetch({
+    "webhooks/bad": jsonResponse({ message: "Unknown Webhook" }, 404),
+    "discord.com": jsonResponse({}, 204),
+  });
+  const response = await handleBroadcast({
+    request: makeRequest({ content: "공지" }),
+    env: {
+      BROADCAST_SECRET: SECRET,
+      STELNOTE_KV: makeKV({
+        "subs:all": subsIndex([
+          { guildId: "1", channelId: "11", webhookId: "good", webhookToken: "t1" },
+          { guildId: "2", channelId: "21", webhookId: "bad", webhookToken: "t2" },
+        ]),
+      }),
+    },
+    fetchImpl,
+    sleepImpl: noSleep,
+  });
+  const body = await response.json();
+  assert.equal(body.sent, 1);
+  assert.equal(body.failed, 1);
+  assert.equal(body.failures[0].channelId, "21");
+  assert.equal(body.failures[0].status, 404);
+});
+
+test("같은 웹훅이 색인에 두 번 있어도 한 번만 보낸다", () => {
+  const rows = uniqueTargets([
+    { guildId: "1", channelId: "11", webhookId: "same", webhookToken: "t" },
+    { guildId: "1", channelId: "12", webhookId: "same", webhookToken: "t" },
+    { guildId: "1", channelId: "13", webhookId: "other", webhookToken: "t2" },
+    { guildId: "1", channelId: "14", webhookId: "", webhookToken: "" },
+  ]);
+  assert.equal(rows.length, 2);
+});
+
+test("긴 본문은 4000자에서 자르고 제목이 비면 기본 제목을 쓴다", async () => {
+  const fetchImpl = makeFetch({ "discord.com": jsonResponse({}, 204) });
+  const longText = "가".repeat(MAX_CONTENT + 500);
+  await handleBroadcast({
+    request: makeRequest({ content: longText }),
+    env: {
+      BROADCAST_SECRET: SECRET,
+      STELNOTE_KV: makeKV({ "subs:all": subsIndex([{ guildId: "1", channelId: "11", webhookId: "a", webhookToken: "t" }]) }),
+    },
+    fetchImpl,
+    sleepImpl: noSleep,
+  });
+  const embed = JSON.parse(fetchImpl.calls[0].init.body).embeds[0];
+  assert.equal(embed.description.length, MAX_CONTENT);
+  assert.equal(embed.title, "📢 스텔노트 알림 봇 안내");
+});
+
+test("색은 HEX·숫자 모두 받는다", () => {
+  assert.equal(parseColor("#a9e5ff"), 0xa9e5ff);
+  assert.equal(parseColor("A9E5FF"), 0xa9e5ff);
+  assert.equal(parseColor(0x5865f2), 0x5865f2);
+  assert.equal(parseColor("보라"), DEFAULT_COLOR);
+  assert.equal(parseColor(-1), DEFAULT_COLOR);
+});
+
+test("safeEqual 은 같은 값만 통과시킨다", () => {
+  assert.equal(safeEqual("abc", "abc"), true);
+  assert.equal(safeEqual("abc", "abd"), false);
+  assert.equal(safeEqual("abc", "abcd"), false);
+  assert.equal(safeEqual("", ""), true);
+});
+
+test("Worker 라우터가 /api/broadcast 로 넘긴다", async () => {
+  const fetchImpl = makeFetch({ "discord.com": jsonResponse({}, 204) });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = fetchImpl;
+  let response;
+  try {
+    response = await worker.fetch(
+      new Request("https://bot.test/api/broadcast", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-broadcast-secret": SECRET },
+        body: JSON.stringify({ content: "공지" }),
+      }),
+      {
+        BROADCAST_SECRET: SECRET,
+        STELNOTE_KV: makeKV({
+          "subs:all": subsIndex([{ guildId: "7", channelId: "77", webhookId: "w", webhookToken: "t" }]),
+        }),
+        DISCORD_PUBLIC_KEY: "00",
+      },
+      { waitUntil() {} }
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.sent, 1);
+  assert.equal(fetchImpl.calls.length, 1);
+});

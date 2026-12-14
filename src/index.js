@@ -1,5 +1,6 @@
 // stelnote-bot — Cloudflare Worker
 //   POST /interactions  디스코드 슬래시 커맨드(Ed25519 서명 검증)
+//   POST /api/broadcast 개인 봇의 /모든서버공지 (x-broadcast-secret 헤더)
 //   GET  /              봇 소개(사람이 열어 보는 페이지)
 //   Cron */1 * * * *    새 카페 글·새 생방송을 웹훅으로 알림
 //
@@ -7,6 +8,7 @@
 //   DISCORD_PUBLIC_KEY      디스코드 개발자 포털의 Public Key
 //   DISCORD_APP_ID          Application ID (늦게 붙이는 답을 보낼 때 씁니다)
 //   DISCORD_BOT_TOKEN       Bot 토큰 (웹훅 만들 때만 씁니다)
+//   BROADCAST_SECRET        /api/broadcast 를 부를 수 있는 공유 시크릿(개인 봇과 같은 값)
 // 변수
 //   STELNOTE_API_BASE       기본 https://stelnote-api.stelnote.workers.dev
 // 바인딩
@@ -17,6 +19,7 @@ import { API_BASE, APP_NAME, APP_NAME_EN, DISCLAIMER, SITE_URL, SOURCE_URL } fro
 import { InteractionType, deferred, patchOriginal, pong, reply, verifySignature } from "./discord.js";
 import { commandHelp, runCommand } from "./commands.js";
 import { runWatch } from "./watch.js";
+import { BROADCAST_PATH, handleBroadcast } from "./broadcast.js";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 
@@ -126,6 +129,10 @@ export default {
     }
 
     if (request.method !== "POST") return json({ ok: false, error: "method_not_allowed" }, 405);
+
+    // 개인 봇(panda#5158)의 /모든서버공지 가 부르는 곳 — 디스코드 서명 대신 공유 시크릿으로 확인합니다.
+    if (path === BROADCAST_PATH) return handleBroadcast({ request, env });
+
     if (path !== "/" && path !== "/interactions") return json({ ok: false, error: "not_found" }, 404);
 
     return handleInteraction(request, env, ctx);

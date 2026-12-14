@@ -9,6 +9,10 @@ export const API_BASE = "https://stelnote-api.stelnote.workers.dev";
 export const SITE_URL = "https://panda-lror7l.github.io/stelnote/";
 export const SOURCE_URL = "https://github.com/panda-lror7l/stelnote-bot";
 export const WEBHOOK_NAME = "스텔노트 알림";
+// 공지 브로드캐스트(/모든서버공지)에 쓰는 웹훅 프로필 사진과 꼬리말
+export const LOGO_URL = "https://raw.githubusercontent.com/panda-lror7l/stelnote-bot/main/assets/logo-512.png";
+export const BROADCAST_FOOTER = { text: "스텔노트 알림 봇 · 비공식 팬 도구" };
+export const BROADCAST_COLOR = 0xa9e5ff;
 
 export const MEMBERS = [
   { id: "yuni", name: "아야츠노 유니", color: "#ad97f3", cafe: true },

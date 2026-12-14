@@ -46,11 +46,28 @@
 카페 게시판 ─┐
              ├─▶ 스텔노트 팬 API ─▶ stelnote-bot(Cloudflare Worker) ─▶ 디스코드 웹훅
 치지직 생방송 ┘                        ├ 슬래시 커맨드 (Ed25519 서명 검증)
+                                      ├ POST /api/broadcast (개인 봇의 /모든서버공지)
                                       └ KV: 알림 구독 목록 + 최근 확인 스냅샷
 ```
 
 - 알림 설정은 서버별·채널별로 KV 에 저장되고, 웹훅이 지워지거나 채널이 사라지면 다음 확인 때 자동으로 정리됩니다.
 - 무료 한도(KV 하루 쓰기 1,000회·목록 조회 1,000회) 안에서 돌도록, 바뀐 게 없으면 KV 에 쓰지 않고 구독 목록은 색인(`subs:all`) 한 번 읽기로 가져옵니다.
+
+## 📢 모든 서버 공지 (`POST /api/broadcast`)
+
+개인 봇(`panda#5158`)의 `/모든서버공지` 가 이 Worker 를 불러, **알림을 걸어 둔 모든 채널**에 같은 공지 임베드를 보냅니다.
+
+```
+POST /api/broadcast
+x-broadcast-secret: <BROADCAST_SECRET 과 같은 값>
+{ "title": "업데이트 안내", "content": "본문 (마크다운)", "authorName": "운영", "color": "#a9e5ff", "dryRun": false }
+-> { "ok": true, "total": 3, "guilds": 2, "sent": 3, "failed": 0 }
+```
+
+- `BROADCAST_SECRET` 시크릿이 없으면 503, 헤더가 틀리면 401 입니다(실수로 열린 문을 만들지 않습니다).
+- 웹훅은 **순서대로 50ms 간격**으로 보내고, 한 채널이 실패해도 나머지는 그대로 보낸 뒤 `failed` 에 세어 돌려줍니다. 같은 웹훅이 두 번 들어 있어도 한 번만 보냅니다.
+- `dryRun: true` 는 몇 곳에 갈지 세기만 하고 아무 데도 보내지 않습니다.
+- 개인 봇 쪽은 `STELNOTE_BOT` 서비스 바인딩으로 부릅니다(같은 계정의 workers.dev 주소를 직접 부르면 Cloudflare 가 1042 로 막습니다).
 
 ## 📡 데이터
 
@@ -61,12 +78,13 @@
 
 ```bash
 npm install
-npm test                # node:test, 46개
+npm test                # node:test, 57개
 
 npx wrangler kv namespace create STELNOTE_KV   # 나온 id 를 wrangler.toml 에
 npx wrangler secret put DISCORD_PUBLIC_KEY
 npx wrangler secret put DISCORD_APP_ID
 npx wrangler secret put DISCORD_BOT_TOKEN
+npx wrangler secret put BROADCAST_SECRET       # 개인 봇 /모든서버공지 가 쓸 공유 시크릿
 npx wrangler deploy
 
 DISCORD_TOKEN=... DISCORD_APPLICATION_ID=... node scripts/register-commands.mjs

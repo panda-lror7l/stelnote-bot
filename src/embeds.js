@@ -1,6 +1,15 @@
 // 디스코드 임베드 모양. 색은 멤버 상징색을 씁니다.
 
-import { DISCLAIMER, NOTICE_MEMBERS, SOURCE_URL, findMember, memberColor, memberName } from "./config.js";
+import {
+  BROADCAST_COLOR,
+  BROADCAST_FOOTER,
+  DISCLAIMER,
+  NOTICE_MEMBERS,
+  SOURCE_URL,
+  findMember,
+  memberColor,
+  memberName,
+} from "./config.js";
 import { clampLines, durationText, elapsedText, numberText, timeAgo, timeFull, timeShort, truncate } from "./format.js";
 
 export const COLOR = {
@@ -298,6 +307,20 @@ export function listEmbed(subs) {
     color: COLOR.notice,
     footer: FOOTER,
   };
+}
+
+/** /모든서버공지 — 모든 구독 채널로 나가는 공지 임베드. 본문 줄바꿈은 그대로 둡니다. */
+export function broadcastEmbed({ title, content, color = BROADCAST_COLOR, authorName = "", now = Date.now() } = {}) {
+  const embed = {
+    title: truncate(title, 240) || "📢 스텔노트 알림 봇 안내",
+    description: String(content == null ? "" : content).slice(0, 4000),
+    color,
+    footer: BROADCAST_FOOTER,
+    timestamp: new Date(now).toISOString(),
+  };
+  const author = truncate(authorName, 240);
+  if (author) embed.author = { name: author };
+  return embed;
 }
 
 export function helpEmbed() {
