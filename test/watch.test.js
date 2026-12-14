@@ -6,7 +6,7 @@ import {
   matchesSubscription,
   runWatch,
 } from "../src/watch.js";
-import { jsonResponse, makeFetch, makeKV, notice, statusPayload, NOW } from "./helpers.js";
+import { jsonResponse, makeFetch, makeKV, notice, statusPayload, withCounters, NOW } from "./helpers.js";
 
 function sub(overrides = {}) {
   return {
@@ -168,6 +168,45 @@ test("웹훅이 사라졌으면 구독을 정리한다", async () => {
   const result = await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
   assert.equal(result.removed, 1);
   assert.equal(await kv.get("sub:900:111"), null);
+});
+
+test("새 글도 생방 변화도 없으면 KV 쓰기·목록 조회 없이 끝난다", async () => {
+  const base = makeKV({
+    "subs:all": JSON.stringify({
+      subscriptions: [
+        {
+          guildId: "900",
+          channelId: "111",
+          webhookId: "wh1",
+          webhookToken: "tok1",
+          memberId: null,
+          importantOnly: false,
+        },
+      ],
+    }),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["1001", "1002"], at: "2026-12-13T12:58:00.000Z" }),
+    "snap:live": JSON.stringify({ live: { tabi: "2026-12-13T12:50:00.000Z" } }),
+  });
+  const { kv, counts } = withCounters(base);
+  const env = envWith(kv, {
+    "/api/notices": () =>
+      jsonResponse({ notices: [notice({ id: 1002, memberId: "tabi" }), notice({ id: 1001, memberId: "hina" })] }),
+    "/api/status": () =>
+      jsonResponse(statusPayload({ live: [{ memberId: "tabi", openedAt: "2026-12-13T12:50:00.000Z" }] })),
+  });
+  const deliver = recorder();
+
+  const result = await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+  assert.equal(result.notices, 0);
+  assert.equal(result.lives, 0);
+  assert.equal(deliver.sent.length, 0);
+  assert.equal(counts.put, 0);
+  assert.equal(counts.list, 0);
+  assert.equal(counts.get, 4); // 색인 · ready · 두 스냅샷
+
+  const snapshot = await base.get("snap:notices", "json");
+  assert.equal(snapshot.at, "2026-12-13T12:58:00.000Z");
 });
 
 test("구독이 없으면 API 를 부르지 않고 끝난다", async () => {

@@ -1,14 +1,17 @@
 // KV 저장소 모양.
 //   sub:{guildId}:{channelId}  이 채널의 알림 설정(웹훅 주소와 멤버 필터)
+//   subs:all                   같은 설정들의 색인(목록 조회를 아끼려고 함께 둡니다)
 //   snap:notices               마지막으로 본 카페 글 id 목록
 //   snap:live                  생방송 중인 멤버와 방송 시작 시각
 //   state:ready                첫 스냅샷을 찍었는지
-// KV 무료 한도(하루 쓰기 1,000회)를 아끼려고 스냅샷은 내용이 바뀔 때만 씁니다.
+// KV 무료 한도(하루 쓰기 1,000회, 목록 조회 1,000회)를 아끼려고 스냅샷은 바뀔 때만,
+// 구독 목록은 색인 한 번 읽기로 가져옵니다.
 
 export const KEY = {
   ready: "state:ready",
   notices: "snap:notices",
   live: "snap:live",
+  subs: "subs:all",
 };
 
 const SUB_PREFIX = "sub:";
@@ -23,6 +26,40 @@ export async function getSubscription(kv, guildId, channelId) {
   return raw && raw.channelId ? raw : null;
 }
 
+function isUsable(value) {
+  return Boolean(value && value.webhookId && value.webhookToken);
+}
+
+function sameSlot(subscription, guildId, channelId) {
+  return (
+    String(subscription && subscription.guildId) === String(guildId) &&
+    String(subscription && subscription.channelId) === String(channelId)
+  );
+}
+
+function sortSubscriptions(subs) {
+  return subs
+    .slice()
+    .sort((a, b) => `${a.guildId}:${a.channelId}`.localeCompare(`${b.guildId}:${b.channelId}`));
+}
+
+async function writeSubscriptionIndex(kv, subs) {
+  await kv.put(KEY.subs, JSON.stringify({ subscriptions: sortSubscriptions(subs), at: new Date().toISOString() }));
+}
+
+/** 색인을 읽습니다. 색인이 아직 없으면 sub:* 키에서 한 번만 훑어 만들어 둡니다. */
+export async function readSubscriptionIndex(kv) {
+  const index = await kv.get(KEY.subs, "json");
+  if (index && Array.isArray(index.subscriptions)) return index.subscriptions;
+  const legacy = [];
+  for (const key of await listByPrefix(kv, SUB_PREFIX)) {
+    const value = await kv.get(key, "json");
+    if (isUsable(value)) legacy.push(value);
+  }
+  await writeSubscriptionIndex(kv, legacy);
+  return sortSubscriptions(legacy);
+}
+
 export async function saveSubscription(kv, subscription) {
   const record = {
     guildId: String(subscription.guildId),
@@ -34,11 +71,18 @@ export async function saveSubscription(kv, subscription) {
     createdAt: subscription.createdAt || new Date().toISOString(),
   };
   await kv.put(subscriptionKey(record.guildId, record.channelId), JSON.stringify(record));
+  const current = await readSubscriptionIndex(kv);
+  const next = current.filter((row) => !sameSlot(row, record.guildId, record.channelId));
+  next.push(record);
+  await writeSubscriptionIndex(kv, next);
   return record;
 }
 
 export async function deleteSubscription(kv, guildId, channelId) {
   await kv.delete(subscriptionKey(guildId, channelId));
+  const current = await readSubscriptionIndex(kv);
+  const next = current.filter((row) => !sameSlot(row, guildId, channelId));
+  if (next.length !== current.length) await writeSubscriptionIndex(kv, next);
 }
 
 async function listByPrefix(kv, prefix) {
@@ -54,27 +98,17 @@ async function listByPrefix(kv, prefix) {
 }
 
 export async function listGuildSubscriptions(kv, guildId) {
-  const keys = await listByPrefix(kv, `${SUB_PREFIX}${guildId}:`);
-  const subs = [];
-  for (const key of keys) {
-    const value = await kv.get(key, "json");
-    if (value && value.webhookId) subs.push(value);
-  }
-  return subs.sort((a, b) => String(a.channelId).localeCompare(String(b.channelId)));
+  return (await readSubscriptionIndex(kv))
+    .filter((row) => String(row.guildId) === String(guildId) && row.webhookId)
+    .sort((a, b) => String(a.channelId).localeCompare(String(b.channelId)));
 }
 
 export async function listAllSubscriptions(kv) {
-  const keys = await listByPrefix(kv, SUB_PREFIX);
-  const subs = [];
-  for (const key of keys) {
-    const value = await kv.get(key, "json");
-    if (value && value.webhookId && value.webhookToken) subs.push(value);
-  }
-  return subs;
+  return (await readSubscriptionIndex(kv)).filter(isUsable);
 }
 
 export async function countSubscriptions(kv) {
-  return (await listByPrefix(kv, SUB_PREFIX)).length;
+  return (await readSubscriptionIndex(kv)).length;
 }
 
 export async function readSnapshot(kv, key) {

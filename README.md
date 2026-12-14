@@ -50,6 +50,7 @@
 ```
 
 - 알림 설정은 서버별·채널별로 KV 에 저장되고, 웹훅이 지워지거나 채널이 사라지면 다음 확인 때 자동으로 정리됩니다.
+- 무료 한도(KV 하루 쓰기 1,000회·목록 조회 1,000회) 안에서 돌도록, 바뀐 게 없으면 KV 에 쓰지 않고 구독 목록은 색인(`subs:all`) 한 번 읽기로 가져옵니다.
 
 ## 📡 데이터
 
@@ -60,7 +61,7 @@
 
 ```bash
 npm install
-npm test                # node:test, 36개
+npm test                # node:test, 46개
 
 npx wrangler kv namespace create STELNOTE_KV   # 나온 id 를 wrangler.toml 에
 npx wrangler secret put DISCORD_PUBLIC_KEY

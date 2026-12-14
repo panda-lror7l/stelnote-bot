@@ -30,6 +30,33 @@ export function makeKV(initial = {}) {
   };
 }
 
+/** KV 호출 횟수를 세는 래퍼 — 한도 최적화를 테스트에서 확인할 때 씁니다. */
+export function withCounters(kv) {
+  const counts = { get: 0, put: 0, list: 0, delete: 0 };
+  return {
+    kv: {
+      map: kv.map,
+      get(...args) {
+        counts.get += 1;
+        return kv.get(...args);
+      },
+      put(...args) {
+        counts.put += 1;
+        return kv.put(...args);
+      },
+      delete(...args) {
+        counts.delete += 1;
+        return kv.delete(...args);
+      },
+      list(...args) {
+        counts.list += 1;
+        return kv.list(...args);
+      },
+    },
+    counts,
+  };
+}
+
 export function jsonResponse(body, status = 200) {
   return {
     ok: status >= 200 && status < 300,

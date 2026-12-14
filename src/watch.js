@@ -178,7 +178,8 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
     }
   }
 
-  if (notices) {
+  // 새 글이 없으면 본 글 목록도 그대로라 다시 쓰지 않습니다(KV 쓰기 한도).
+  if (freshNotices.length > 0) {
     await writeSnapshot(kv, KEY.notices, {
       ids: mergeSeenIds(noticeSnapshot.ids, freshNotices),
       at: new Date(now).toISOString(),
