@@ -257,7 +257,7 @@ export function setupEmbed(subscription) {
       `이제 <#${subscription.channelId}> 채널로 새 카페 글이 올라올 때마다 알려 드려요.`,
       "",
       `• 대상: ${member ? `**${member.name}**` : `**전체 ${NOTICE_MEMBERS.length}명**`}`,
-      `• 범위: ${subscription.importantOnly ? "**중요 표시가 붙은 글만**" : "**모든 새 글**"} (2분마다 확인)`,
+      `• 범위: ${subscription.importantOnly ? "**중요 표시가 붙은 글만**" : "**모든 새 글**"} (1분마다 확인)`,
       "",
       "끄고 싶을 때는 `/공지 해제` 를 쓰면 돼요.",
     ].join("\n"),

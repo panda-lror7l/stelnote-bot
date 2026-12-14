@@ -28,9 +28,9 @@ service = "stelnote-api"
 binding = "STELNOTE_KV"
 id = "de5e621ba1fe499e8a05f8823c0b37dd"
 
-# 2분마다 새 카페 글과 새 생방송을 확인합니다.
+# 1분마다 새 카페 글과 새 생방송을 확인합니다.
 [triggers]
-crons = ["*/2 * * * *"]
+crons = ["*/1 * * * *"]
 
 [observability]
 enabled = true

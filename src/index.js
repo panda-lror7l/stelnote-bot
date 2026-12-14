@@ -1,7 +1,7 @@
 // stelnote-bot — Cloudflare Worker
 //   POST /interactions  디스코드 슬래시 커맨드(Ed25519 서명 검증)
 //   GET  /              봇 소개(사람이 열어 보는 페이지)
-//   Cron */2 * * * *    새 카페 글·새 생방송을 웹훅으로 알림
+//   Cron */1 * * * *    새 카페 글·새 생방송을 웹훅으로 알림
 //
 // 시크릿(저장소에 두지 않고 `wrangler secret put` 으로 넣습니다)
 //   DISCORD_PUBLIC_KEY      디스코드 개발자 포털의 Public Key
