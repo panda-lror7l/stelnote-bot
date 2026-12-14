@@ -21,11 +21,21 @@
 | `/공지 해제 채널` | 그 채널의 알림 끄기 |
 | `/공지 목록` | 이 서버에 걸린 알림과 대상 멤버 확인 |
 | `/상태 [멤버]` | 지금 켜진 방송 · 오늘 방종한 멤버 · 휴방/시간변경 공지 · 아직 소식 없는 멤버 |
+| `/제보 [내용] [유형]` | 버그·건의·문의를 비공개 제보 표와 운영자 채널에 함께 남김 |
 
 - **채널 고르기**: `/공지 설정` 은 지정한 채널에 `스텔노트 알림` 이라는 이름의 웹훅을 봇이 직접 만들고, 그 웹훅으로만 메시지를 보냅니다. 봇이 채팅을 읽지 않고, 다른 채널에는 아무것도 보내지 않습니다.
 - **멤버 좁히기**: `멤버` 를 비우면 14명 전체, 고르면 그 멤버 글만 알립니다.
 - **중요만**: 제목에 `휴방` `결방` `시간변경` `지각` `조기종료` `합방` `뱅온` `일정` `공지` 같은 표시가 붙은 글만 받습니다. 끄면 새 글 전부를 받습니다.
 - **확인 주기**: 1분마다 새 글과 새 생방송을 확인합니다(Cloudflare Cron). 같은 글은 두 번 알리지 않고, 설정한 직후 지난 글들이 한꺼번에 오지 않도록 첫 확인은 조용히 넘어갑니다.
+
+## 📮 제보 (`/제보`)
+
+누구나 `/제보` 로 버그·건의·문의를 보낼 수 있어요. 보낸 사람에게만 보이는 답으로 접수 여부를 알려 주고, 내용은 비공개 노션 제보 표에 한 줄로 쌓이며 운영자 채널에도 카드로 도착합니다.
+
+- 유형은 `버그` · `건의·아이디어` · `기타`(기본값) 세 가지이고, 내용은 5자 이상 1,000자까지입니다.
+- 같은 사람은 1분에 한 번만 보낼 수 있어요.
+- 표와 채널 주소는 공개 코드에 없고 Worker 시크릿·변수에만 둡니다: `NOTION_TOKEN`, `NOTION_FEEDBACK_TABLE_ID`, `REPORT_WEBHOOK_URL`.
+- 노션이 잠시 막혀도 카드가 갔으면 접수로 보고, 둘 다 실패했을 때만 다시 보내 달라고 안내합니다.
 
 ## 🔑 필요한 권한
 
@@ -78,13 +88,16 @@ x-broadcast-secret: <BROADCAST_SECRET 과 같은 값>
 
 ```bash
 npm install
-npm test                # node:test, 57개
+npm test                # node:test, 67개
 
 npx wrangler kv namespace create STELNOTE_KV   # 나온 id 를 wrangler.toml 에
 npx wrangler secret put DISCORD_PUBLIC_KEY
 npx wrangler secret put DISCORD_APP_ID
 npx wrangler secret put DISCORD_BOT_TOKEN
 npx wrangler secret put BROADCAST_SECRET       # 개인 봇 /모든서버공지 가 쓸 공유 시크릿
+npx wrangler secret put NOTION_TOKEN          # /제보 를 남길 노션 통합 토큰
+npx wrangler secret put NOTION_FEEDBACK_TABLE_ID   # 제보 표 블록 ID
+npx wrangler secret put REPORT_WEBHOOK_URL    # /제보 카드를 받을 운영자 채널 웹훅
 npx wrangler deploy
 
 DISCORD_TOKEN=... DISCORD_APPLICATION_ID=... node scripts/register-commands.mjs

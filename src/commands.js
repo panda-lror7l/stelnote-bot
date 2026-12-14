@@ -4,6 +4,7 @@
 //   /공지 보기 [멤버] [중요만]          최신 공지 바로 보기
 //   /공지 해제 채널                    알림 끄기
 //   /공지 목록                         이 서버에 걸린 알림
+//   /제보 [내용] [유형]                 버그·건의·문의를 운영자에게
 
 import { DISCLAIMER, MEMBERS, NOTICE_MEMBERS, WEBHOOK_NAME, findMember, memberName } from "./config.js";
 import { createChannelWebhook, deferred, deleteWebhook, readCommand, reply } from "./discord.js";
@@ -24,6 +25,7 @@ import {
   statusEmbed,
 } from "./embeds.js";
 import { ensureSnapshot } from "./watch.js";
+import { REPORT_CHOICES, REPORT_BODY_MAX, REPORT_BODY_MIN, reportCommand } from "./report.js";
 
 const TEXT_CHANNEL_TYPES = [0, 5];
 const CHANNEL_TYPE_NAME = { 0: "텍스트", 5: "공지", 2: "음성", 4: "카테고리", 13: "스테이지", 15: "포럼" };
@@ -120,6 +122,29 @@ export const COMMANDS = [
       },
     ],
   },
+  {
+    name: "제보",
+    description: "버그·건의·문의를 운영자에게 보내요",
+    type: 1,
+    dm_permission: false,
+    options: [
+      {
+        type: 3,
+        name: "내용",
+        description: "어떤 점이 불편했는지, 무엇을 바꾸면 좋을지 적어 주세요",
+        required: true,
+        min_length: REPORT_BODY_MIN,
+        max_length: REPORT_BODY_MAX,
+      },
+      {
+        type: 3,
+        name: "유형",
+        description: "제보 종류 (비우면 기타)",
+        required: false,
+        choices: REPORT_CHOICES,
+      },
+    ],
+  },
 ];
 
 export async function runCommand({ interaction, env, fetchImpl = fetch, now = Date.now() }) {
@@ -128,6 +153,7 @@ export async function runCommand({ interaction, env, fetchImpl = fetch, now = Da
 
   if (name === "상태") return statusCommand({ env, fetchImpl, now, options });
   if (name === "공지") return noticeCommand({ env, fetchImpl, now, guildId, sub, options, resolved });
+  if (name === "제보") return reportCommand({ env, interaction, fetchImpl, now });
 
   return { response: reply({ content: "모르는 명령이에요.", ephemeral: true }) };
 }

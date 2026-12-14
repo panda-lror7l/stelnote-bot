@@ -11,6 +11,9 @@ workers_dev = true
 #   npx wrangler secret put DISCORD_APP_ID
 #   npx wrangler secret put DISCORD_BOT_TOKEN
 #   npx wrangler secret put BROADCAST_SECRET   (개인 봇 /모든서버공지 와 같은 값)
+#   npx wrangler secret put NOTION_TOKEN            (/제보 를 남길 노션 통합 토큰)
+#   npx wrangler secret put NOTION_FEEDBACK_TABLE_ID  (제보 표 블록 ID)
+#   npx wrangler secret put REPORT_WEBHOOK_URL      (/제보 카드를 받을 채널 웹훅)
 #
 # KV (구독 목록·최근 알림 스냅샷)
 #   npx wrangler kv namespace create STELNOTE_KV

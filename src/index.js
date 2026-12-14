@@ -9,6 +9,9 @@
 //   DISCORD_APP_ID          Application ID (늦게 붙이는 답을 보낼 때 씁니다)
 //   DISCORD_BOT_TOKEN       Bot 토큰 (웹훅 만들 때만 씁니다)
 //   BROADCAST_SECRET        /api/broadcast 를 부를 수 있는 공유 시크릿(개인 봇과 같은 값)
+//   NOTION_TOKEN            /제보 를 노션 제보 표에 남기는 통합 토큰
+//   NOTION_FEEDBACK_TABLE_ID  /제보 가 한 줄을 붙이는 표 블록 ID
+//   REPORT_WEBHOOK_URL      /제보 카드를 보내는 운영자 채널 웹훅 주소
 // 변수
 //   STELNOTE_API_BASE       기본 https://stelnote-api.stelnote.workers.dev
 // 바인딩
@@ -52,6 +55,7 @@ a{color:#8ab4f8}
 <li><code>/공지 보기</code> — 최신 공지 바로 확인</li>
 <li><code>/공지 해제</code> · <code>/공지 목록</code> — 알림 정리</li>
 <li><code>/상태</code> — 생방·방종·휴방·일정 공지</li>
+<li><code>/제보</code> — 버그·건의·문의 보내기</li>
 </ul>
 </div>
 <p><a href="${SITE_URL}">스텔 노트 열기</a> · <a href="${SOURCE_URL}">소스</a></p>
