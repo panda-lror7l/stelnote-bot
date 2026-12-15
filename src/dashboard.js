@@ -12,7 +12,7 @@ import { KEY, readSubscriptionIndex } from "./store.js";
 
 export const REPORT_BUTTON_ID = "report_from_dashboard";
 export const REPORT_MODAL_ID = "report_modal_from_dashboard";
-export const STALE_WATCH_MS = 15 * 60 * 1000;
+export const STALE_WATCH_MS = 30 * 60 * 1000;
 
 function errText(error) {
   const raw = error && error.message ? error.message : String(error || "");
@@ -87,7 +87,7 @@ export function problemsOf(health) {
   if (!health.notices.ok) problems.push("카페 공지 API 응답이 늦어요 — 새 공지를 놓칠 수 있어요.");
   const at = health.lastWatch && health.lastWatch.at ? Date.parse(health.lastWatch.at) : NaN;
   if (Number.isFinite(at) && health.now - at > STALE_WATCH_MS) {
-    problems.push("마지막 확인이 15분 넘게 없었어요 — 크론이 밀리고 있을 수 있어요.");
+    problems.push("마지막 확인이 30분 넘게 없었어요 — 크론이 멈췄는지 확인해 주세요.");
   }
   return problems;
 }

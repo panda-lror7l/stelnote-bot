@@ -116,10 +116,13 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
   const kv = env && env.STELNOTE_KV;
   if (!kv) return { skipped: "no-kv" };
 
+  // 크론이 깨어났다는 표시를 맨 앞에 남깁니다 — 뒤에서 API나 웹훅이 막혀도 "마지막 확인"이 멈추지 않게.
+  // (10분에 한 번만 쓰므로 KV 쓰기 한도에는 영향이 작습니다.)
+  await touchLastWatch(kv, { now }).catch(() => {});
+
   const subscriptions = await listAllSubscriptions(kv);
   if (!subscriptions.length) {
     const seeded = await ensureSnapshot(env, { fetchImpl, now });
-    await touchLastWatch(kv, { now, api: seeded ? "ok" : "idle" }).catch(() => {});
     return { skipped: "no-subscriptions", seeded };
   }
 
@@ -141,10 +144,7 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
     status = null;
   }
 
-  if (!notices && !status) {
-    await touchLastWatch(kv, { now, api: "down" }).catch(() => {});
-    return { skipped: "api-down" };
-  }
+  if (!notices && !status) return { skipped: "api-down" };
 
   const freshNotices = notices ? findNewNotices(notices.notices, noticeSnapshot.ids, { now }) : [];
   const { starts, next } = findLiveStarts(status ? status.members : [], liveSnapshot.live);
@@ -156,12 +156,6 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
     });
     await writeSnapshot(kv, KEY.live, { live: next, at: new Date(now).toISOString() });
     await kv.put(KEY.ready, new Date(now).toISOString());
-    await touchLastWatch(kv, {
-      now,
-      api: notices && status ? "ok" : "partial",
-      notices: freshNotices.length,
-      lives: starts.length,
-    }).catch(() => {});
     return { seeded: true, notices: freshNotices.length, lives: starts.length };
   }
 
@@ -220,13 +214,6 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
   if (status && !sameJson(liveSnapshot.live, next)) {
     await writeSnapshot(kv, KEY.live, { live: next, at: new Date(now).toISOString() });
   }
-
-  await touchLastWatch(kv, {
-    now,
-    api: notices && status ? "ok" : "partial",
-    notices: freshNotices.length,
-    lives: starts.length,
-  }).catch(() => {});
 
   return result;
 }

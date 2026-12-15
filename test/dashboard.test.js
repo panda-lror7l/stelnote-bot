@@ -74,12 +74,18 @@ test("저장소(KV)가 없으면 그것도 경고로 알린다", async () => {
   assert.match(dashboardEmbed(health).description, /저장소\(KV\)를 읽지 못했어요/);
 });
 
-test("마지막 확인이 15분 넘게 비면 크론이 밀린 것으로 본다", async () => {
+test("마지막 확인이 30분 넘게 비면 크론이 멈춘 것으로 본다", async () => {
   const env = envWith(kvWith({
-    "state:last_watch": JSON.stringify({ at: new Date(NOW - 20 * 60 * 1000).toISOString(), api: "ok" }),
+    "state:last_watch": JSON.stringify({ at: new Date(NOW - 40 * 60 * 1000).toISOString(), api: "ok" }),
   }));
   const health = await collectHealth({ env, fetchImpl: env.__fetch, now: NOW });
-  assert.match(dashboardEmbed(health).description, /마지막 확인이 15분 넘게 없었어요/);
+  assert.match(dashboardEmbed(health).description, /마지막 확인이 30분 넘게 없었어요/);
+
+  const fresh = envWith(kvWith({
+    "state:last_watch": JSON.stringify({ at: new Date(NOW - 20 * 60 * 1000).toISOString(), api: "ok" }),
+  }));
+  const near = await collectHealth({ env: fresh, fetchImpl: fresh.__fetch, now: NOW });
+  assert.deepEqual(problemsOf(near), [], "20분 정도는 정상 범위");
 });
 
 test("구독 목록 요약 — 웹훅이 붙은 채널과 서버만 센다", () => {
