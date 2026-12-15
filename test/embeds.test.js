@@ -97,6 +97,33 @@ test("설정·목록·오류 임베드는 짧고 읽기 쉽다", () => {
   assert.equal(error.color, 0xed4245);
 });
 
+test("설정 임베드는 알림 종류(전체·카페 공지만·방송 시작만)를 분명히 보여 준다", () => {
+  const all = setupEmbed({ channelId: "111", memberId: null, importantOnly: false });
+  assert.match(all.description, /알림 종류: \*\*전체 \(방송 시작 \+ 카페 공지\)\*\*/);
+  assert.match(all.description, /새 카페 글과 치지직 방송 시작/);
+
+  const cafe = setupEmbed({ channelId: "111", memberId: null, importantOnly: false, types: "cafe" });
+  assert.match(cafe.description, /알림 종류: \*\*카페 공지만\*\*/);
+  assert.match(cafe.description, /새 카페 글이 올라올 때마다/);
+  assert.doesNotMatch(cafe.description, /방송이 시작될/);
+
+  const live = setupEmbed({ channelId: "111", memberId: "tabi", importantOnly: true, types: "live" });
+  assert.match(live.description, /알림 종류: \*\*방송 시작만\*\*/);
+  assert.match(live.description, /치지직 방송이 시작될 때마다/);
+  assert.doesNotMatch(live.description, /범위:/);
+});
+
+test("목록 임베드는 전체가 아닌 구독에 알림 종류를 붙여 보여 준다", () => {
+  const list = listEmbed([
+    { channelId: "111", memberId: "tabi", importantOnly: true, types: "cafe" },
+    { channelId: "222", memberId: null, importantOnly: false, types: "live" },
+    { channelId: "333", memberId: null, importantOnly: false },
+  ]);
+  assert.match(list.description, /<#111> — 아라하시 타비 · 카페 공지만 · 중요만/);
+  assert.match(list.description, /<#222> — 전체 멤버 · 방송 시작만/);
+  assert.match(list.description, /<#333> — 전체 멤버$/);
+});
+
 test("방종·휴방·일정공지·대기를 섹션으로 나눠 담는다", () => {
   const payload = statusPayload({
     live: [{ memberId: "lize", memberName: "아카네 리제", title: "멤버..아차차", viewers: 1200 }],

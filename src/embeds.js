@@ -11,6 +11,19 @@ import {
   memberName,
 } from "./config.js";
 import { clampLines, durationText, elapsedText, numberText, timeAgo, timeFull, timeShort, truncate } from "./format.js";
+import { normalizeTypes } from "./store.js";
+
+// /공지 설정 의 '종류' 선택지와 안내 문구
+export const ALERT_TYPE_CHOICES = [
+  { name: "전체 (방송 시작 + 카페 공지)", value: "all" },
+  { name: "카페 공지만", value: "cafe" },
+  { name: "방송 시작만", value: "live" },
+];
+export const ALERT_TYPE_LABEL = {
+  all: "전체 (방송 시작 + 카페 공지)",
+  cafe: "카페 공지만",
+  live: "방송 시작만",
+};
 
 export const COLOR = {
   ok: 0x57f287,
@@ -260,16 +273,28 @@ export function liveAlertEmbed(row, { now = Date.now() } = {}) {
 /** /공지 설정 결과. */
 export function setupEmbed(subscription) {
   const member = subscription.memberId ? findMember(subscription.memberId) : null;
+  const types = normalizeTypes(subscription.types);
+  const channel = `<#${subscription.channelId}>`;
+  const intro = {
+    all: `이제 ${channel} 채널로 새 카페 글과 치지직 방송 시작을 알려 드려요.`,
+    cafe: `이제 ${channel} 채널로 새 카페 글이 올라올 때마다 알려 드려요.`,
+    live: `이제 ${channel} 채널로 치지직 방송이 시작될 때마다 알려 드려요.`,
+  }[types];
+  const lines = [
+    intro,
+    "",
+    `• 대상: ${member ? `**${member.name}**` : `**전체 ${NOTICE_MEMBERS.length}명**`}`,
+    `• 알림 종류: **${ALERT_TYPE_LABEL[types]}**`,
+  ];
+  if (types !== "live") {
+    lines.push(`• 범위: ${subscription.importantOnly ? "**중요 표시가 붙은 글만**" : "**모든 새 글**"} (1분마다 확인)`);
+  } else {
+    lines.push("• 확인 주기: 1분마다");
+  }
+  lines.push("", "끄고 싶을 때는 `/공지 해제` 를 쓰면 돼요.");
   return {
     title: "✅ 공지 알림을 걸었어요",
-    description: [
-      `이제 <#${subscription.channelId}> 채널로 새 카페 글이 올라올 때마다 알려 드려요.`,
-      "",
-      `• 대상: ${member ? `**${member.name}**` : `**전체 ${NOTICE_MEMBERS.length}명**`}`,
-      `• 범위: ${subscription.importantOnly ? "**중요 표시가 붙은 글만**" : "**모든 새 글**"} (1분마다 확인)`,
-      "",
-      "끄고 싶을 때는 `/공지 해제` 를 쓰면 돼요.",
-    ].join("\n"),
+    description: lines.join("\n"),
     color: COLOR.ok,
     footer: FOOTER,
   };
@@ -298,8 +323,10 @@ export function listEmbed(subs) {
   const lines = subs.map((sub) => {
     const member = sub.memberId ? findMember(sub.memberId) : null;
     const who = member ? member.name : "전체 멤버";
+    const types = normalizeTypes(sub.types);
+    const kind = types === "all" ? "" : ` · ${ALERT_TYPE_LABEL[types]}`;
     const only = sub.importantOnly ? " · 중요만" : "";
-    return `• <#${sub.channelId}> — ${who}${only}`;
+    return `• <#${sub.channelId}> — ${who}${kind}${only}`;
   });
   return {
     title: `🔔 이 서버의 공지 알림 ${subs.length}개`,
@@ -329,7 +356,7 @@ export function helpEmbed() {
     description: [
       "스텔노트(StelNote) 팬 커뮤니티 도구의 카페 공지·치지직 생방송을 디스코드로 전하는 비공식 봇이에요.",
       "",
-      "**/공지 설정** — 채널·멤버를 골라 새 카페 글 자동 알림",
+      "**/공지 설정** — 채널·멤버·종류(전체/카페 공지만/방송 시작만)를 골라 자동 알림",
       "**/공지 보기** — 지금 올라온 최신 공지 확인",
       "**/공지 해제** — 그 채널의 알림 끄기",
       "**/공지 목록** — 이 서버에 걸린 알림 확인",

@@ -22,6 +22,7 @@ function subsIndex(rows) {
       webhookToken: row.webhookToken,
       memberId: null,
       importantOnly: false,
+      types: row.types,
       createdAt: "2026-12-13T00:00:00.000Z",
     })),
     at: "2026-12-13T00:00:00.000Z",
@@ -142,6 +143,30 @@ test("모든 구독 채널로 같은 임베드를 보낸다", async () => {
   assert.equal(embed.footer.text, "스텔노트 알림 봇 · 비공식 팬 도구");
   assert.equal(embed.timestamp, new Date(NOW).toISOString());
   assert.equal(embed.author.name, "운영");
+});
+
+test("모든서버공지는 알림 종류와 상관없이 카페·방송 구독 채널 모두로 보낸다", async () => {
+  const fetchImpl = makeFetch({ "discord.com": jsonResponse({}, 204) });
+  const response = await handleBroadcast({
+    request: makeRequest({ content: "공지" }),
+    env: {
+      BROADCAST_SECRET: SECRET,
+      STELNOTE_KV: makeKV({
+        "subs:all": subsIndex([
+          { guildId: "1", channelId: "11", webhookId: "aaa", webhookToken: "t1", types: "cafe" },
+          { guildId: "1", channelId: "12", webhookId: "bbb", webhookToken: "t2", types: "live" },
+          { guildId: "1", channelId: "13", webhookId: "ccc", webhookToken: "t3", types: "all" },
+        ]),
+      }),
+    },
+    fetchImpl,
+    sleepImpl: noSleep,
+  });
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.total, 3);
+  assert.equal(body.sent, 3);
+  assert.equal(fetchImpl.calls.length, 3);
 });
 
 test("한 채널이 실패해도 나머지는 보내고 실패 건수를 돌려준다", async () => {

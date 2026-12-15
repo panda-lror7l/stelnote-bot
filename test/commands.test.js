@@ -59,6 +59,15 @@ test("슬래시 커맨드 정의는 /공지 서브커맨드 4개·/상태·/대�
   const status = COMMANDS.find((command) => command.name === "상태");
   assert.equal(status.options[0].name, "멤버");
   assert.equal(status.options[0].required, false);
+  const setup = noticeCommand.options.find((option) => option.type === 1 && option.name === "설정");
+  const kind = setup.options.find((option) => option.name === "종류");
+  assert.equal(kind.type, 3);
+  assert.equal(kind.required, false);
+  assert.deepEqual(kind.choices, [
+    { name: "전체 (방송 시작 + 카페 공지)", value: "all" },
+    { name: "카페 공지만", value: "cafe" },
+    { name: "방송 시작만", value: "live" },
+  ]);
   for (const command of COMMANDS) {
     assert.equal(command.description.length <= 100, true);
     assert.equal(command.name.length <= 32, true);
@@ -113,6 +122,89 @@ test("/공지 설정 은 채널에 웹훅을 만들고 구독을 저장한다", 
   assert.ok(await kv.get("state:ready"));
   const snapshot = await kv.get("snap:notices", "json");
   assert.deepEqual(snapshot.ids.sort(), ["1001", "1002"]);
+});
+
+test("/공지 설정 종류 로 카페 공지만·방송 시작만·전체를 저장하고 답장에 표시한다", async () => {
+  for (const [value, label] of [
+    ["all", "전체 (방송 시작 + 카페 공지)"],
+    ["cafe", "카페 공지만"],
+    ["live", "방송 시작만"],
+  ]) {
+    const kv = makeKV();
+    const env = envWith(kv);
+    const result = await run(
+      {
+        interaction: interactionOf({
+          name: "공지",
+          sub: "설정",
+          options: [
+            { name: "채널", type: 7, value: "111" },
+            { name: "종류", type: 3, value },
+          ],
+          resolved: { channels: { 111: { type: 0 } } },
+        }),
+      },
+      env
+    );
+    assert.equal(result.response.type, 5);
+    const payload = await result.work();
+    assert.match(payload.embeds[0].title, /공지 알림을 걸었어요/);
+    assert.ok(payload.embeds[0].description.includes(`알림 종류: **${label}**`));
+    const saved = await kv.get("sub:900:111", "json");
+    assert.equal(saved.types, value);
+  }
+});
+
+test("/공지 설정 은 종류를 비우면 전체로 저장하고, 다시 설정해도 기존 종류를 지킨다", async () => {
+  const kv = makeKV();
+  const env = envWith(kv);
+  const setup = (options) =>
+    run(
+      {
+        interaction: interactionOf({
+          name: "공지",
+          sub: "설정",
+          options: [{ name: "채널", type: 7, value: "111" }, ...options],
+          resolved: { channels: { 111: { type: 0 } } },
+        }),
+      },
+      env
+    );
+
+  const first = await setup([]);
+  const firstPayload = await first.work();
+  assert.ok(firstPayload.embeds[0].description.includes("알림 종류: **전체 (방송 시작 + 카페 공지)**"));
+  assert.equal((await kv.get("sub:900:111", "json")).types, "all");
+
+  await (await setup([{ name: "종류", type: 3, value: "cafe" }])).work();
+  assert.equal((await kv.get("sub:900:111", "json")).types, "cafe");
+
+  const again = await setup([]);
+  const againPayload = await again.work();
+  assert.ok(againPayload.embeds[0].description.includes("알림 종류: **카페 공지만**"));
+  assert.equal((await kv.get("sub:900:111", "json")).types, "cafe");
+});
+
+test("/공지 설정 은 모르는 종류를 거절한다", async () => {
+  const kv = makeKV();
+  const env = envWith(kv);
+  const result = await run(
+    {
+      interaction: interactionOf({
+        name: "공지",
+        sub: "설정",
+        options: [
+          { name: "채널", type: 7, value: "111" },
+          { name: "종류", type: 3, value: "weird" },
+        ],
+        resolved: { channels: { 111: { type: 0 } } },
+      }),
+    },
+    env
+  );
+  assert.equal(result.response.type, 4);
+  assert.match(result.response.data.content, /모르는 알림 종류/);
+  assert.equal(env.__fetch.calls.length, 0);
 });
 
 test("/공지 설정 은 웹훅 권한이 없으면 안내한다", async () => {
@@ -213,6 +305,26 @@ test("/공지 목록 은 이 서버의 구독만 보여 준다", async () => {
   assert.match(payload.embeds[0].description, /<#111>/);
   assert.match(payload.embeds[0].description, /전체 멤버/);
   assert.doesNotMatch(payload.embeds[0].description, /<#333>/);
+});
+
+test("/공지 목록 은 알림 종류도 함께 보여 준다", async () => {
+  const kv = makeKV({
+    "subs:all": JSON.stringify({
+      subscriptions: [
+        { guildId: "900", channelId: "111", webhookId: "a", webhookToken: "b", memberId: null, importantOnly: false, types: "cafe" },
+        { guildId: "900", channelId: "222", webhookId: "c", webhookToken: "d", memberId: "tabi", importantOnly: false, types: "live" },
+        { guildId: "900", channelId: "333", webhookId: "e", webhookToken: "f", memberId: null, importantOnly: false },
+      ],
+    }),
+  });
+  const env = envWith(kv);
+  const result = await run({ interaction: interactionOf({ name: "공지", sub: "목록" }) }, env);
+  const payload = await result.work();
+  const description = payload.embeds[0].description;
+  assert.match(description, /<#111> — 전체 멤버 · 카페 공지만/);
+  assert.match(description, /<#222> — 아라하시 타비 · 방송 시작만/);
+  const legacyLine = description.split("\n").find((line) => line.includes("<#333>"));
+  assert.equal(legacyLine, "• <#333> — 전체 멤버");
 });
 
 test("/상태 는 생방·휴방·대기를 한 장에 담는다", async () => {

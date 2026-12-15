@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  ALERT_TYPES,
   KEY,
   countSubscriptions,
   deleteSubscription,
   listAllSubscriptions,
   listGuildSubscriptions,
+  normalizeTypes,
   saveSubscription,
 } from "../src/store.js";
 import { makeKV, withCounters } from "./helpers.js";
@@ -110,4 +112,35 @@ test("없는 구독을 지워도 색인을 다시 쓰지 않는다", async () =>
   const { kv: counted, counts } = withCounters(kv);
   await deleteSubscription(counted, "900", "999");
   assert.equal(counts.put, 0);
+});
+
+test("saveSubscription 은 알림 종류(types)를 저장하고, 없거나 잘못된 값은 all 로 채운다", async () => {
+  assert.deepEqual(ALERT_TYPES, ["all", "cafe", "live"]);
+  assert.equal(normalizeTypes(undefined), "all");
+  assert.equal(normalizeTypes("cafe"), "cafe");
+  assert.equal(normalizeTypes("live"), "live");
+  assert.equal(normalizeTypes("weird"), "all");
+
+  const kv = makeKV();
+  const plain = await saveSubscription(kv, legacy("900", "111"));
+  assert.equal(plain.types, "all");
+  assert.equal((await saveSubscription(kv, legacy("900", "222", { types: "cafe" }))).types, "cafe");
+  assert.equal((await saveSubscription(kv, legacy("900", "333", { types: "live" }))).types, "live");
+  assert.equal((await saveSubscription(kv, legacy("900", "444", { types: "weird" }))).types, "all");
+
+  const subs = await listAllSubscriptions(kv);
+  assert.equal(subs.find((row) => row.channelId === "111").types, "all");
+  assert.equal(subs.find((row) => row.channelId === "222").types, "cafe");
+  assert.equal(subs.find((row) => row.channelId === "333").types, "live");
+  assert.equal((await kv.get("sub:900:222", "json")).types, "cafe");
+});
+
+test("예전 구독처럼 types 가 없는 기록은 all 로 읽힌다", async () => {
+  const kv = makeKV({
+    [KEY.subs]: JSON.stringify({ subscriptions: [legacy("900", "111")] }),
+  });
+  const subs = await listAllSubscriptions(kv);
+  assert.equal(subs.length, 1);
+  assert.equal(subs[0].types, undefined);
+  assert.equal(normalizeTypes(subs[0].types), "all");
 });

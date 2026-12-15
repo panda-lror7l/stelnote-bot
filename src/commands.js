@@ -1,7 +1,7 @@
 // 슬래시 커맨드 정의와 처리.
 //   /상태 [멤버]                        생방송·방종·휴방·일정 공지
 //   /대시보드                          봇이 지금 잘 돌고 있는지 한 장으로
-//   /공지 설정 채널 [멤버] [중요만]     이 채널로 새 카페 글 자동 알림
+//   /공지 설정 채널 [멤버] [중요만] [종류]  이 채널로 새 카페 글·방송 시작 알림
 //   /공지 보기 [멤버] [중요만]          최신 공지 바로 보기
 //   /공지 해제 채널                    알림 끄기
 //   /공지 목록                         이 서버에 걸린 알림
@@ -11,12 +11,15 @@ import { DISCLAIMER, MEMBERS, NOTICE_MEMBERS, WEBHOOK_NAME, findMember, memberNa
 import { createChannelWebhook, deferred, deleteWebhook, readCommand, reply } from "./discord.js";
 import { getNotices, getStatus } from "./api.js";
 import {
+  ALERT_TYPES,
   deleteSubscription,
   getSubscription,
   listGuildSubscriptions,
+  normalizeTypes,
   saveSubscription,
 } from "./store.js";
 import {
+  ALERT_TYPE_CHOICES,
   errorEmbed,
   listEmbed,
   memberStatusEmbed,
@@ -87,6 +90,13 @@ export const COMMANDS = [
             name: "중요만",
             description: "휴방·시간변경처럼 제목에 표시가 붙은 글만",
             required: false,
+          },
+          {
+            type: 3,
+            name: "종류",
+            description: "받을 알림 종류 (비우면 전체 / 기존 설정 유지)",
+            required: false,
+            choices: ALERT_TYPE_CHOICES,
           },
         ],
       },
@@ -214,6 +224,7 @@ function setupNotice({ env, kv, fetchImpl, now, guildId, options, resolved }) {
   const channelId = options["채널"] ? String(options["채널"]) : "";
   const memberId = options["멤버"] ? String(options["멤버"]) : null;
   const importantOnly = Boolean(options["중요만"]);
+  const typeOption = options["종류"] === undefined ? null : String(options["종류"]);
 
   if (!guildId) {
     return { response: reply({ content: "서버 안에서만 쓸 수 있어요.", ephemeral: true }) };
@@ -223,6 +234,9 @@ function setupNotice({ env, kv, fetchImpl, now, guildId, options, resolved }) {
   }
   if (memberId && !findMember(memberId)) {
     return { response: reply({ content: "모르는 멤버예요.", ephemeral: true }) };
+  }
+  if (typeOption !== null && !ALERT_TYPES.includes(typeOption)) {
+    return { response: reply({ content: "모르는 알림 종류예요.", ephemeral: true }) };
   }
 
   const channel = resolved && resolved.channels ? resolved.channels[channelId] : null;
@@ -282,6 +296,9 @@ function setupNotice({ env, kv, fetchImpl, now, guildId, options, resolved }) {
           return { embeds: [errorEmbed("웹훅 주소를 받지 못했어요. 잠시 뒤 다시 시도해 주세요.")] };
         }
 
+        // 종류를 비우면 기존 설정을 그대로 두고, 처음 설정이면 전체(all)로 저장합니다.
+        const types = typeOption !== null ? typeOption : previous ? normalizeTypes(previous.types) : "all";
+
         const saved = await saveSubscription(kv, {
           guildId,
           channelId,
@@ -289,6 +306,7 @@ function setupNotice({ env, kv, fetchImpl, now, guildId, options, resolved }) {
           webhookToken: webhook.token,
           memberId,
           importantOnly,
+          types,
           createdAt: new Date(now).toISOString(),
         });
 

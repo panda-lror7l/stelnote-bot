@@ -1,5 +1,5 @@
 // KV 저장소 모양.
-//   sub:{guildId}:{channelId}  이 채널의 알림 설정(웹훅 주소와 멤버 필터)
+//   sub:{guildId}:{channelId}  이 채널의 알림 설정(웹훅 주소, 멤버 필터, 알림 종류 types)
 //   subs:all                   같은 설정들의 색인(목록 조회를 아끼려고 함께 둡니다)
 //   snap:notices               마지막으로 본 카페 글 id 목록
 //   snap:live                  생방송 중인 멤버와 방송 시작 시각
@@ -18,6 +18,14 @@ export const KEY = {
 
 const SUB_PREFIX = "sub:";
 const MAX_SEEN_IDS = 300;
+
+// 알림 종류: all = 방송 시작 + 카페 공지, cafe = 카페 공지만, live = 방송 시작만
+export const ALERT_TYPES = ["all", "cafe", "live"];
+
+/** 알림 종류를 'all' | 'cafe' | 'live' 로 다듬습니다. 예전 구독처럼 값이 없으면 'all'. */
+export function normalizeTypes(value) {
+  return value === "cafe" || value === "live" ? value : "all";
+}
 
 export function subscriptionKey(guildId, channelId) {
   return `${SUB_PREFIX}${guildId}:${channelId}`;
@@ -70,6 +78,7 @@ export async function saveSubscription(kv, subscription) {
     webhookToken: String(subscription.webhookToken),
     memberId: subscription.memberId ? String(subscription.memberId) : null,
     importantOnly: Boolean(subscription.importantOnly),
+    types: normalizeTypes(subscription.types),
     createdAt: subscription.createdAt || new Date().toISOString(),
   };
   await kv.put(subscriptionKey(record.guildId, record.channelId), JSON.stringify(record));

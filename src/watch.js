@@ -9,6 +9,7 @@ import {
   deleteSubscription,
   listAllSubscriptions,
   mergeSeenIds,
+  normalizeTypes,
   readSnapshot,
   writeSnapshot,
 } from "./store.js";
@@ -64,11 +65,17 @@ export function findLiveStarts(members, previousLive) {
   return { starts, next };
 }
 
-/** 구독 조건(멤버·중요만)에 이 글이 맞는지. */
+/** 구독 조건(알림 종류·멤버·중요만)에 카페 글이 맞는지. */
 export function matchesSubscription(subscription, notice) {
+  if (normalizeTypes(subscription.types) === "live") return false;
   if (subscription.memberId && subscription.memberId !== notice.memberId) return false;
   if (subscription.importantOnly && !notice.isImportant) return false;
   return true;
+}
+
+/** 구독의 알림 종류가 방송 시작 알림을 받는지. 'cafe' 는 받지 않습니다. */
+export function allowsLiveAlert(subscription) {
+  return normalizeTypes(subscription && subscription.types) !== "cafe";
 }
 
 function sameJson(a, b) {
@@ -199,6 +206,7 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
     if (Number.isFinite(openedAt) && now - openedAt > LIVE_ALERT_MAX_AGE_MS) continue;
     const payload = { embeds: [liveAlertEmbed(row, { now })] };
     for (const subscription of subscriptions) {
+      if (!allowsLiveAlert(subscription)) continue;
       if (subscription.memberId && subscription.memberId !== row.memberId) continue;
       if (await deliverTo(subscription, payload)) result.lives += 1;
     }

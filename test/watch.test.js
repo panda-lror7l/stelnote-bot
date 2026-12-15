@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  allowsLiveAlert,
   findLiveStarts,
   findNewNotices,
   matchesSubscription,
@@ -61,7 +62,7 @@ test("생방 전환은 시작 시각이 달라졌을 때만 새로 본다", () =
   assert.equal(ended.starts.length, 1);
 });
 
-test("구독 조건은 멤버와 중요 여부를 본다", () => {
+test("구독 조건은 멤버·중요 여부·알림 종류를 본다", () => {
   const important = notice({ id: 9, tags: ["휴방"] });
   const plain = notice({ id: 10 });
   assert.equal(matchesSubscription(sub(), plain), true);
@@ -69,6 +70,14 @@ test("구독 조건은 멤버와 중요 여부를 본다", () => {
   assert.equal(matchesSubscription(sub({ importantOnly: true }), important), true);
   assert.equal(matchesSubscription(sub({ memberId: "hina" }), plain), false);
   assert.equal(matchesSubscription(sub({ memberId: "tabi" }), plain), true);
+  // 알림 종류: 카페 공지만은 글을 받고, 방송 시작만은 글을 받지 않는다.
+  assert.equal(matchesSubscription(sub({ types: "cafe" }), plain), true);
+  assert.equal(matchesSubscription(sub({ types: "all" }), plain), true);
+  assert.equal(matchesSubscription(sub({ types: "live" }), plain), false);
+  assert.equal(allowsLiveAlert(sub({ types: "cafe" })), false);
+  assert.equal(allowsLiveAlert(sub({ types: "live" })), true);
+  assert.equal(allowsLiveAlert(sub({ types: "all" })), true);
+  assert.equal(allowsLiveAlert(sub()), true);
 });
 
 test("첫 실행은 지난 글을 조용히 기록만 하고 보내지 않는다", async () => {
@@ -117,6 +126,64 @@ test("새 글이 올라오면 구독 채널로 한 번만 보낸다", async () =
 
   const repeat = await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver: recorder() });
   assert.equal(repeat.notices, 0);
+});
+
+test("알림 종류에 따라 카페 글은 카페·전체 구독에, 생방 시작은 방송·전체 구독에만 보낸다", async () => {
+  const kv = makeKV({
+    "subs:all": JSON.stringify({
+      subscriptions: [
+        sub({ channelId: "111", webhookId: "wh1", webhookToken: "tok1", types: "all" }),
+        sub({ channelId: "222", webhookId: "wh2", webhookToken: "tok2", types: "cafe" }),
+        sub({ channelId: "333", webhookId: "wh3", webhookToken: "tok3", types: "live" }),
+      ],
+    }),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["1001"] }),
+    "snap:live": JSON.stringify({ live: {} }),
+  });
+  const env = envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: 1002 }), notice({ id: 1001 })] }),
+    "/api/status": () =>
+      jsonResponse(statusPayload({ live: [{ memberId: "tabi", openedAt: "2026-12-13T12:58:00.000Z" }] })),
+  });
+  const deliver = recorder();
+
+  const result = await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+  assert.equal(result.notices, 2);
+  assert.equal(result.lives, 2);
+  assert.equal(result.failed, 0);
+  assert.equal(deliver.sent.length, 4);
+
+  const noticeTargets = deliver.sent
+    .filter((row) => row.payload.embeds[0].footer.text.includes("카페 새 글"))
+    .map((row) => row.channelId)
+    .sort();
+  const liveTargets = deliver.sent
+    .filter((row) => row.payload.embeds[0].title === "🔴 방송이 시작됐어요")
+    .map((row) => row.channelId)
+    .sort();
+  assert.deepEqual(noticeTargets, ["111", "222"]);
+  assert.deepEqual(liveTargets, ["111", "333"]);
+});
+
+test("알림 종류가 없는 예전 구독은 카페 글과 생방 시작을 그대로 받는다", async () => {
+  const kv = makeKV({
+    "sub:900:111": JSON.stringify(sub()),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["1001"] }),
+    "snap:live": JSON.stringify({ live: {} }),
+  });
+  const env = envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: 1002 }), notice({ id: 1001 })] }),
+    "/api/status": () =>
+      jsonResponse(statusPayload({ live: [{ memberId: "tabi", openedAt: "2026-12-13T12:58:00.000Z" }] })),
+  });
+  const deliver = recorder();
+
+  const result = await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+  assert.equal(result.notices, 1);
+  assert.equal(result.lives, 1);
+  assert.equal(deliver.sent.length, 2);
 });
 
 test("생방송이 켜지면 알림을 보내고, 두 시간 넘은 방송은 조용히 넘긴다", async () => {
