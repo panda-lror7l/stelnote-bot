@@ -4,6 +4,7 @@
 
 import { deferred, modal, readCommand, readModalValue, reply, textInput } from "./discord.js";
 import { REPORT_MODAL_ID } from "./dashboard.js";
+import { REPORT_BOTS, replyButtonRow } from "./reply.js";
 
 const NOTION_VERSION = "2022-06-28";
 const NOTION_API = "https://api.notion.com/v1";
@@ -183,20 +184,33 @@ export async function addReportRow({ env, row, fetchImpl = fetch }) {
   }
 }
 
-/** 운영자 채널 웹훅으로 카드를 보냅니다. 웹훅 주소가 없으면 건너뜁니다. */
-export async function sendReportWebhook({ env, embed, fetchImpl = fetch }) {
+/** 운영자 채널 웹훅으로 카드를 보냅니다. 웹훅 주소가 없으면 건너뜁니다.
+ *  [💬 답변하기] 버튼도 함께 붙입니다(웹훅은 이 앱 소유라 버튼을 누르면 이 봇으로 돌아옵니다). */
+export async function sendReportWebhook({ env, embed, components = [], fetchImpl = fetch }) {
   const url = String((env && env.REPORT_WEBHOOK_URL) || "").trim();
   if (!url) return { ok: false, skipped: true };
-  try {
-    const response = await fetchImpl(url, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ allowed_mentions: { parse: [] }, embeds: [embed] }),
-    });
-    return { ok: Boolean(response && response.ok), status: response ? response.status : 0 };
-  } catch {
-    return { ok: false, status: 0 };
+
+  const send = async (target, body) => {
+    try {
+      const response = await fetchImpl(target, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return { ok: Boolean(response && response.ok), status: response ? response.status : 0 };
+    } catch {
+      return { ok: false, status: 0 };
+    }
+  };
+
+  const payload = { allowed_mentions: { parse: [] }, embeds: [embed] };
+  if (Array.isArray(components) && components.length) {
+    const withComponents = `${url}${url.includes("?") ? "&" : "?"}with_components=true`;
+    const sent = await send(withComponents, { ...payload, components: components.slice(0, 5) });
+    // 버튼을 못 붙이는 웹훅이라면 버튼 없이 다시 보냅니다 — 제보는 반드시 도착해야 합니다.
+    if (sent.ok || sent.status !== 400) return sent;
   }
+  return send(url, payload);
 }
 
 async function guildNameOf({ env, guildId, fetchImpl }) {
@@ -246,6 +260,8 @@ async function deliverReport({ env, interaction, body, kind, fetchImpl, now }) {
   const discord = await sendReportWebhook({
     env,
     embed: reportEmbed({ kind, body, user, guild, now }),
+    // 제보한 사람에게 바로 답변할 수 있는 버튼.
+    components: userId ? [replyButtonRow(REPORT_BOTS.stelnote.value, userId)] : [],
     fetchImpl,
   });
   if (notion.ok || discord.ok) await markCooldown(kv, userId, now);

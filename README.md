@@ -38,6 +38,21 @@
 - 표와 채널 주소는 공개 코드에 없고 Worker 시크릿·변수에만 둡니다: `NOTION_TOKEN`, `NOTION_FEEDBACK_TABLE_ID`, `REPORT_WEBHOOK_URL`.
 - 노션이 잠시 막혀도 카드가 갔으면 접수로 보고, 둘 다 실패했을 때만 다시 보내 달라고 안내합니다.
 
+## 💬 제보 답변 (운영자 전용)
+
+`#봇-제보` 에 쌓인 제보에 그 자리에서 답장을 보냅니다. 보낸 사람에게는 DM 으로, 채널에는 `✅ 답변 전달 완료` 기록이 남습니다.
+
+| 하는 일 | 방법 |
+| --- | --- |
+| 이미 올라온 제보에 답장 | 제보 카드를 길게 누르기(우클릭) → **앱 → 💬 제보 답변하기** |
+| 앞으로 오는 제보에 답장 | 카드 아래 **[💬 답변하기]** 버튼 |
+| 카드 없이 바로 | `/답변 유저아이디 내용 [봇]` |
+
+- 답장은 **원래 제보를 받은 봇 이름 그대로** 도착합니다. 스텔노트 알림 봇 제보는 이 봇이, 자동클립 수집 봇 제보는 클립봇 토큰(`CLIP_BOT_TOKEN`)이 보냅니다.
+- DM 카드에는 원문 인용과 답변이 함께 들어가, 어떤 문의에 대한 답인지 바로 보입니다.
+- 상대가 DM 을 막아 두었으면(`50007`) 보내지 못했다고 솔직히 알려 주고, 채널에도 기록을 남기지 않습니다.
+- 이 기능은 **타비 & 스텔 서버의 운영자(`OWNER_ID`)에게만** 등록되고, 코드에서도 한 번 더 확인합니다. 다른 서버에는 명령이 아예 보이지 않습니다.
+
 ## 🩺 대시보드 (`/대시보드`)
 
 이 봇이 지금 제대로 돌고 있는지 한 장으로 보여 줍니다. 저장소(KV)를 실제로 읽어 보고, 스텔노트 API 에 생방 상태와 카페 공지를 물어보고, 크론이 마지막으로 확인한 시각을 함께 적습니다.
@@ -96,7 +111,7 @@ x-broadcast-secret: <BROADCAST_SECRET 과 같은 값>
 
 ```bash
 npm install
-npm test                # node:test, 67개
+npm test                # node:test, 103개
 
 npx wrangler kv namespace create STELNOTE_KV   # 나온 id 를 wrangler.toml 에
 npx wrangler secret put DISCORD_PUBLIC_KEY
@@ -106,9 +121,11 @@ npx wrangler secret put BROADCAST_SECRET       # 개인 봇 /모든서버공지 
 npx wrangler secret put NOTION_TOKEN          # /제보 를 남길 노션 통합 토큰
 npx wrangler secret put NOTION_FEEDBACK_TABLE_ID   # 제보 표 블록 ID
 npx wrangler secret put REPORT_WEBHOOK_URL    # /제보 카드를 받을 운영자 채널 웹훅
+npx wrangler secret put CLIP_BOT_TOKEN       # 자동클립 수집 봇 제보에 답장할 때 그 봇 이름으로 보내기
 npx wrangler deploy
 
 DISCORD_TOKEN=... DISCORD_APPLICATION_ID=... node scripts/register-commands.mjs
+DISCORD_TOKEN=... DISCORD_APPLICATION_ID=... node scripts/register-guild-commands.mjs   # 타비 & 스텔 서버 전용 (/답변 · 💬 제보 답변하기)
 ```
 
 배포한 주소의 `/interactions` 를 디스코드 개발자 포털의 **Interactions Endpoint URL** 에 넣으면 끝입니다.

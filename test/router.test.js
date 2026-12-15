@@ -138,3 +138,106 @@ test("Cron 은 조용히 돌고 실패해도 요청을 깨지 않는다", async 
   await Promise.all(ctx.jobs);
   assert.ok(true);
 });
+
+// ---- 💬 제보 답변 ----
+const REPORT_MESSAGE = {
+  id: "1582433978189615125",
+  embeds: [
+    {
+      title: "✉️ 기타 문의 · 스텔노트 알림 봇",
+      description: "```\n방송시작이랑 카페 공지 알람을 분리할 수 없나요?\n```",
+      fields: [{ name: "보낸 사람", value: "hhht_41_42918 (1382974908543270933)" }],
+    },
+  ],
+};
+
+const OWNER_GUILD = "1546731361757569125";
+const REPORT_CHANNEL = "1582008934456369304";
+const OWNER = { id: "940763046463291472" };
+
+function menuBody(user = OWNER) {
+  return JSON.stringify({
+    type: 2,
+    token: "interaction-token",
+    guild_id: OWNER_GUILD,
+    channel_id: REPORT_CHANNEL,
+    member: { user },
+    data: {
+      type: 3,
+      name: "💬 제보 답변하기",
+      target_id: REPORT_MESSAGE.id,
+      resolved: { messages: { [REPORT_MESSAGE.id]: REPORT_MESSAGE } },
+    },
+  });
+}
+
+test("제보 카드를 우클릭하면 답변 입력창이 뜬다", async () => {
+  const response = await worker.fetch(signedRequest(menuBody()), env(), makeCtx());
+  const parsed = await response.json();
+  assert.equal(parsed.type, 9, "모달 응답");
+  assert.equal(parsed.data.custom_id, `reply_report_modal:stelnote:1382974908543270933:${REPORT_MESSAGE.id}`);
+  assert.equal(parsed.data.components[0].components[0].custom_id, "답변");
+});
+
+test("제보 카드의 [💬 답변하기] 버튼도 같은 입력창을 연다", async () => {
+  const body = JSON.stringify({
+    type: 3,
+    token: "interaction-token",
+    guild_id: OWNER_GUILD,
+    channel_id: REPORT_CHANNEL,
+    member: { user: OWNER },
+    message: REPORT_MESSAGE,
+    data: { custom_id: "reply_report:stelnote:1382974908543270933", component_type: 2 },
+  });
+  const parsed = await (await worker.fetch(signedRequest(body), env(), makeCtx())).json();
+  assert.equal(parsed.type, 9);
+  assert.equal(parsed.data.custom_id, `reply_report_modal:stelnote:1382974908543270933:${REPORT_MESSAGE.id}`);
+});
+
+test("운영자가 아니면 제보 답변을 막는다", async () => {
+  const parsed = await (await worker.fetch(signedRequest(menuBody({ id: "123456789012345678" })), env(), makeCtx())).json();
+  assert.equal(parsed.type, 4);
+  assert.match(parsed.data.content, /운영자만/);
+});
+
+test("제보 답변 모달을 내면 DM 을 보내고 채널에 기록을 남긴다", async () => {
+  const interaction = {
+    type: 5,
+    token: "interaction-token",
+    guild_id: OWNER_GUILD,
+    channel_id: REPORT_CHANNEL,
+    member: { user: OWNER },
+    data: {
+      custom_id: `reply_report_modal:stelnote:1382974908543270933:${REPORT_MESSAGE.id}`,
+      components: [{ type: 1, components: [{ type: 4, custom_id: "답변", value: "다음 업데이트에서 나눠 둘게요." }] }],
+    },
+  };
+  const ctx = makeCtx();
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const target = String(url);
+    calls.push({ url: target, init });
+    if (target.endsWith(`/messages/${REPORT_MESSAGE.id}`)) return jsonResponse(REPORT_MESSAGE);
+    if (target.endsWith("/users/@me/channels")) return jsonResponse({ id: "dm-1" });
+    return jsonResponse({ id: "sent-1" });
+  };
+  let response;
+  try {
+    response = await worker.fetch(
+      signedRequest(JSON.stringify(interaction)),
+      { ...env(), CLIP_BOT_TOKEN: "clip-token" },
+      ctx
+    );
+    await Promise.all(ctx.jobs);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal((await response.json()).type, 5);
+  assert.ok(calls.some((call) => call.url.endsWith("/channels/dm-1/messages")), "DM 발송");
+  const note = calls.find((call) => call.url.endsWith(`/channels/${REPORT_CHANNEL}/messages`));
+  assert.ok(note, "채널 기록");
+  assert.equal(JSON.parse(note.init.body).message_reference.message_id, REPORT_MESSAGE.id);
+  const patch = calls.find((call) => call.url.includes("/messages/@original"));
+  assert.match(JSON.parse(patch.init.body).content, /답변을 DM 으로 보냈어요/);
+});
