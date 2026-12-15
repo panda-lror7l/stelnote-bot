@@ -50,9 +50,9 @@ async function run(args, env) {
   return runCommand({ interaction: args.interaction, env, fetchImpl: env.__fetch, now: NOW });
 }
 
-test("슬래시 커맨드 정의는 /공지 서브커맨드 4개·/상태·/제보로 이루어진다", () => {
+test("슬래시 커맨드 정의는 /공지 서브커맨드 4개·/상태·/대시보드·/제보로 이루어진다", () => {
   const names = COMMANDS.map((command) => command.name).sort();
-  assert.deepEqual(names, ["공지", "상태", "제보"].sort());
+  assert.deepEqual(names, ["공지", "상태", "대시보드", "제보"].sort());
   const noticeCommand = COMMANDS.find((command) => command.name === "공지");
   const subs = noticeCommand.options.filter((option) => option.type === 1).map((option) => option.name);
   assert.deepEqual(subs, ["설정", "보기", "해제", "목록"]);
@@ -63,6 +63,21 @@ test("슬래시 커맨드 정의는 /공지 서브커맨드 4개·/상태·/제�
     assert.equal(command.description.length <= 100, true);
     assert.equal(command.name.length <= 32, true);
   }
+});
+
+test("/대시보드 는 봇 상태를 한 장으로 보여 준다", async () => {
+  const kv = makeKV({
+    "subs:all": JSON.stringify({
+      subscriptions: [{ guildId: "900", channelId: "111", webhookId: "wh1", webhookToken: "tok1", memberId: null }],
+    }),
+    "state:last_watch": JSON.stringify({ at: new Date(NOW - 60_000).toISOString(), api: "ok" }),
+  });
+  const env = envWith(kv);
+  const result = await run({ interaction: interactionOf({ name: "대시보드" }) }, env);
+  assert.equal(result.response.type, 5);
+  const payload = await result.work();
+  assert.match(payload.embeds[0].title, /🟢 스텔노트 알림 봇은 건강해요/);
+  assert.equal(payload.components.length, 0);
 });
 
 test("/공지 설정 은 채널에 웹훅을 만들고 구독을 저장한다", async () => {

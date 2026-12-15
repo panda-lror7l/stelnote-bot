@@ -4,6 +4,7 @@
 //   snap:notices               마지막으로 본 카페 글 id 목록
 //   snap:live                  생방송 중인 멤버와 방송 시작 시각
 //   state:ready                첫 스냅샷을 찍었는지
+//   state:last_watch           크론이 마지막으로 확인한 시각(10분에 한 번만 씁니다)
 // KV 무료 한도(하루 쓰기 1,000회, 목록 조회 1,000회)를 아끼려고 스냅샷은 바뀔 때만,
 // 구독 목록은 색인 한 번 읽기로 가져옵니다.
 
@@ -12,6 +13,7 @@ export const KEY = {
   notices: "snap:notices",
   live: "snap:live",
   subs: "subs:all",
+  lastWatch: "state:last_watch",
 };
 
 const SUB_PREFIX = "sub:";

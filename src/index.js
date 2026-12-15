@@ -1,5 +1,6 @@
 // stelnote-bot — Cloudflare Worker
 //   POST /interactions  디스코드 슬래시 커맨드(Ed25519 서명 검증)
+//                       대시보드의 [제보] 버튼 → 모달 → 접수
 //   POST /api/broadcast 개인 봇의 /모든서버공지 (x-broadcast-secret 헤더)
 //   GET  /              봇 소개(사람이 열어 보는 페이지)
 //   Cron */1 * * * *    새 카페 글·새 생방송을 웹훅으로 알림
@@ -23,11 +24,17 @@ import { InteractionType, deferred, patchOriginal, pong, reply, verifySignature 
 import { commandHelp, runCommand } from "./commands.js";
 import { runWatch } from "./watch.js";
 import { BROADCAST_PATH, handleBroadcast } from "./broadcast.js";
+import { REPORT_BUTTON_ID, REPORT_MODAL_ID } from "./dashboard.js";
+import { reportModal, reportModalSubmit } from "./report.js";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
+}
+
+function ephemeralNote() {
+  return reply({ content: "지원하지 않는 상호작용이에요.", ephemeral: true });
 }
 
 function landingPage() {
@@ -55,6 +62,7 @@ a{color:#8ab4f8}
 <li><code>/공지 보기</code> — 최신 공지 바로 확인</li>
 <li><code>/공지 해제</code> · <code>/공지 목록</code> — 알림 정리</li>
 <li><code>/상태</code> — 생방·방종·휴방·일정 공지</li>
+<li><code>/대시보드</code> — 봇이 지금 잘 돌고 있는지 한눈에</li>
 <li><code>/제보</code> — 버그·건의·문의 보내기</li>
 </ul>
 </div>
@@ -87,6 +95,45 @@ async function handleInteraction(request, env, ctx) {
   }
 
   if (interaction.type === InteractionType.PING) return json(pong());
+
+  // 대시보드의 [📩 개발자에게 제보하기] 버튼 — 입력 창을 띄웁니다.
+  if (interaction.type === InteractionType.MESSAGE_COMPONENT) {
+    const customId = String((interaction.data && interaction.data.custom_id) || "");
+    if (customId !== REPORT_BUTTON_ID) return json(ephemeralNote());
+    return json(reportModal());
+  }
+
+  // 제보 모달 제출 — /제보 와 같은 곳(노션 표·운영자 채널)으로 보냅니다.
+  if (interaction.type === InteractionType.MODAL_SUBMIT) {
+    const customId = String((interaction.data && interaction.data.custom_id) || "");
+    if (customId !== REPORT_MODAL_ID) return json(ephemeralNote());
+    let result;
+    try {
+      result = await reportModalSubmit({ env, interaction });
+    } catch {
+      result = { response: reply({ content: "제보를 보내지 못했어요. 잠시 뒤 다시 시도해 주세요.", ephemeral: true }) };
+    }
+    if (result && typeof result.work === "function") {
+      const work = result.work;
+      ctx.waitUntil(
+        (async () => {
+          let payload;
+          try {
+            payload = await work();
+          } catch {
+            payload = { content: "제보를 보내지 못했어요. 잠시 뒤 다시 시도해 주세요." };
+          }
+          await patchOriginal({
+            applicationId: env.DISCORD_APP_ID,
+            interactionToken: interaction.token,
+            payload,
+          });
+        })()
+      );
+    }
+    return json((result && result.response) || deferred({ ephemeral: true }));
+  }
+
   if (interaction.type !== InteractionType.APPLICATION_COMMAND) {
     return json(reply({ content: "지원하지 않는 상호작용이에요.", ephemeral: true }));
   }

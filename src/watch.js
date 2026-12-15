@@ -16,6 +16,28 @@ import {
 const NOTICE_LIMIT = 20;
 const NOTICE_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 하루 넘은 글은 늦게라도 알리지 않습니다
 const LIVE_ALERT_MAX_AGE_MS = 2 * 60 * 60 * 1000; // 이미 두 시간 넘게 켜져 있던 방송은 조용히 기록만
+// 크론이 살아 있다는 표시(state:last_watch)는 이 간격으로만 씁니다 — 1분마다 쓰면 KV 쓰기 한도를 넘습니다.
+const LAST_WATCH_EVERY_MS = 10 * 60 * 1000;
+
+/** 크론이 마지막으로 확인한 시각을 남깁니다. 10분 안에 이미 적었으면 건너뜁니다. */
+export async function touchLastWatch(kv, { now = Date.now(), api = "ok", notices = 0, lives = 0 } = {}) {
+  if (!kv) return false;
+  let previous = null;
+  try {
+    previous = await kv.get(KEY.lastWatch, "json");
+  } catch {
+    previous = null;
+  }
+  const at = previous && previous.at ? Date.parse(previous.at) : NaN;
+  if (Number.isFinite(at) && Number(now) - at < LAST_WATCH_EVERY_MS) return false;
+  await writeSnapshot(kv, KEY.lastWatch, {
+    at: new Date(Number(now)).toISOString(),
+    api,
+    notices: Number(notices) || 0,
+    lives: Number(lives) || 0,
+  });
+  return true;
+}
 
 /** 스냅샷에 없던 글만 골라 냅니다. */
 export function findNewNotices(notices, seenIds, { now = Date.now(), maxAgeMs = NOTICE_MAX_AGE_MS } = {}) {
@@ -97,6 +119,7 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
   const subscriptions = await listAllSubscriptions(kv);
   if (!subscriptions.length) {
     const seeded = await ensureSnapshot(env, { fetchImpl, now });
+    await touchLastWatch(kv, { now, api: seeded ? "ok" : "idle" }).catch(() => {});
     return { skipped: "no-subscriptions", seeded };
   }
 
@@ -118,7 +141,10 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
     status = null;
   }
 
-  if (!notices && !status) return { skipped: "api-down" };
+  if (!notices && !status) {
+    await touchLastWatch(kv, { now, api: "down" }).catch(() => {});
+    return { skipped: "api-down" };
+  }
 
   const freshNotices = notices ? findNewNotices(notices.notices, noticeSnapshot.ids, { now }) : [];
   const { starts, next } = findLiveStarts(status ? status.members : [], liveSnapshot.live);
@@ -130,6 +156,12 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
     });
     await writeSnapshot(kv, KEY.live, { live: next, at: new Date(now).toISOString() });
     await kv.put(KEY.ready, new Date(now).toISOString());
+    await touchLastWatch(kv, {
+      now,
+      api: notices && status ? "ok" : "partial",
+      notices: freshNotices.length,
+      lives: starts.length,
+    }).catch(() => {});
     return { seeded: true, notices: freshNotices.length, lives: starts.length };
   }
 
@@ -188,6 +220,13 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
   if (status && !sameJson(liveSnapshot.live, next)) {
     await writeSnapshot(kv, KEY.live, { live: next, at: new Date(now).toISOString() });
   }
+
+  await touchLastWatch(kv, {
+    now,
+    api: notices && status ? "ok" : "partial",
+    notices: freshNotices.length,
+    lives: starts.length,
+  }).catch(() => {});
 
   return result;
 }

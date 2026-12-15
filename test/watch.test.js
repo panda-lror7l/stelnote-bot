@@ -201,12 +201,37 @@ test("새 글도 생방 변화도 없으면 KV 쓰기·목록 조회 없이 끝�
   assert.equal(result.notices, 0);
   assert.equal(result.lives, 0);
   assert.equal(deliver.sent.length, 0);
-  assert.equal(counts.put, 0);
+  // 쓰기는 크론 생존 표시(state:last_watch) 하나뿐입니다 — 스냅샷은 그대로입니다.
+  assert.equal(counts.put, 1);
+  assert.equal(await base.get("state:last_watch", "json").then((v) => v.api), "ok");
   assert.equal(counts.list, 0);
-  assert.equal(counts.get, 4); // 색인 · ready · 두 스냅샷
+  assert.equal(counts.get, 5); // 색인 · ready · 두 스냅샷 · 마지막 확인
 
   const snapshot = await base.get("snap:notices", "json");
   assert.equal(snapshot.at, "2026-12-13T12:58:00.000Z");
+});
+
+test("10분 안에 다시 돌면 크론 생존 표시를 또 쓰지 않는다", async () => {
+  const base = makeKV({
+    "subs:all": JSON.stringify({
+      subscriptions: [
+        { guildId: "900", channelId: "111", webhookId: "wh1", webhookToken: "tok1", memberId: null, importantOnly: false },
+      ],
+    }),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["1001"], at: "2026-12-13T12:58:00.000Z" }),
+    "snap:live": JSON.stringify({ live: {} }),
+    "state:last_watch": JSON.stringify({ at: new Date(NOW - 60 * 1000).toISOString(), api: "ok" }),
+  });
+  const { kv, counts } = withCounters(base);
+  const env = envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: 1001, memberId: "tabi" })] }),
+    "/api/status": () => jsonResponse(statusPayload({})),
+  });
+
+  await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver: recorder() });
+  assert.equal(counts.put, 0);
+  assert.equal(counts.list, 0);
 });
 
 test("구독이 없으면 API 를 부르지 않고 끝난다", async () => {

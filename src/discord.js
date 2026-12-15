@@ -6,12 +6,20 @@
 const encoder = new TextEncoder();
 export const API_BASE = "https://discord.com/api/v10";
 
-export const InteractionType = { PING: 1, APPLICATION_COMMAND: 2 };
+export const InteractionType = { PING: 1, APPLICATION_COMMAND: 2, MESSAGE_COMPONENT: 3, MODAL_SUBMIT: 5 };
 export const ResponseType = {
   PONG: 1,
   CHANNEL_MESSAGE_WITH_SOURCE: 4,
   DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE: 5,
+  MODAL: 9,
 };
+// 버튼·모달 컴포넌트 종류
+export const ComponentType = {
+  ACTION_ROW: 1,
+  BUTTON: 2,
+  TEXT_INPUT: 4,
+};
+export const ButtonStyle = { PRIMARY: 1, SECONDARY: 2, SUCCESS: 3, DANGER: 4, LINK: 5 };
 export const EPHEMERAL = 1 << 6;
 
 export function hexToBytes(hex) {
@@ -63,11 +71,60 @@ export function pong() {
 }
 
 /** 바로 보여 줄 메시지. */
-export function reply({ content = "", embeds = [], ephemeral = false } = {}) {
+export function reply({ content = "", embeds = [], components = [], ephemeral = false } = {}) {
   const data = { content: String(content || "").slice(0, 2000), allowed_mentions: { parse: [] } };
   if (embeds.length) data.embeds = embeds.slice(0, 10);
+  if (components.length) data.components = components.slice(0, 5);
   if (ephemeral) data.flags = EPHEMERAL;
   return { type: ResponseType.CHANNEL_MESSAGE_WITH_SOURCE, data };
+}
+
+/** 모달 띄우기 — 버튼·선택에서 이어지는 입력 창. */
+export function modal({ customId, title, components = [] }) {
+  return {
+    type: ResponseType.MODAL,
+    data: {
+      custom_id: String(customId || "").slice(0, 100),
+      title: String(title || "").slice(0, 45),
+      components: components.slice(0, 5),
+    },
+  };
+}
+
+/** 모달 안의 한 줄 입력. */
+export function textInput({
+  customId,
+  label,
+  style = 2,
+  required = true,
+  minLength = 1,
+  maxLength = 1000,
+  placeholder = "",
+  value = "",
+} = {}) {
+  const input = {
+    type: ComponentType.TEXT_INPUT,
+    custom_id: String(customId || "").slice(0, 100),
+    label: String(label || "").slice(0, 45),
+    style,
+    required: Boolean(required),
+    min_length: minLength,
+    max_length: maxLength,
+  };
+  if (placeholder) input.placeholder = String(placeholder).slice(0, 100);
+  if (value) input.value = String(value).slice(0, maxLength);
+  return { type: ComponentType.ACTION_ROW, components: [input] };
+}
+
+/** 모달로 받은 값을 custom_id 로 꺼냅니다. */
+export function readModalValue(interaction, customId) {
+  const rows = (interaction && interaction.data && interaction.data.components) || [];
+  for (const row of rows) {
+    for (const component of (row && row.components) || []) {
+      if (component && component.custom_id === customId) return String(component.value || "");
+    }
+  }
+  return "";
 }
 
 /** "생각 중…" 으로 먼저 답하고 결과는 patchOriginal 로 붙입니다. */
@@ -147,6 +204,8 @@ export async function patchOriginal({
   const body = {
     content: payload && payload.content ? String(payload.content).slice(0, 2000) : "",
     embeds: (payload && payload.embeds) || [],
+    // 남아 있던 버튼을 지우려면 빈 배열을 보내야 합니다.
+    components: (payload && Array.isArray(payload.components) && payload.components) || [],
     allowed_mentions: { parse: [] },
   };
   const response = await fetchImpl(

@@ -1,5 +1,6 @@
 // 슬래시 커맨드 정의와 처리.
 //   /상태 [멤버]                        생방송·방종·휴방·일정 공지
+//   /대시보드                          봇이 지금 잘 돌고 있는지 한 장으로
 //   /공지 설정 채널 [멤버] [중요만]     이 채널로 새 카페 글 자동 알림
 //   /공지 보기 [멤버] [중요만]          최신 공지 바로 보기
 //   /공지 해제 채널                    알림 끄기
@@ -25,6 +26,7 @@ import {
   statusEmbed,
 } from "./embeds.js";
 import { ensureSnapshot } from "./watch.js";
+import { collectHealth, dashboardPayload } from "./dashboard.js";
 import { REPORT_CHOICES, REPORT_BODY_MAX, REPORT_BODY_MIN, reportCommand } from "./report.js";
 
 const TEXT_CHANNEL_TYPES = [0, 5];
@@ -47,6 +49,12 @@ export const COMMANDS = [
         choices: memberChoices(MEMBERS),
       },
     ],
+  },
+  {
+    name: "대시보드",
+    description: "봇이 지금 잘 돌고 있는지 한눈에 봐요",
+    type: 1,
+    dm_permission: false,
   },
   {
     name: "공지",
@@ -152,10 +160,18 @@ export async function runCommand({ interaction, env, fetchImpl = fetch, now = Da
   const { name, sub, options, resolved } = readCommand(interaction);
 
   if (name === "상태") return statusCommand({ env, fetchImpl, now, options });
+  if (name === "대시보드") return dashboardCommand({ env, fetchImpl, now });
   if (name === "공지") return noticeCommand({ env, fetchImpl, now, guildId, sub, options, resolved });
   if (name === "제보") return reportCommand({ env, interaction, fetchImpl, now });
 
   return { response: reply({ content: "모르는 명령이에요.", ephemeral: true }) };
+}
+
+function dashboardCommand({ env, fetchImpl, now }) {
+  return {
+    response: deferred(),
+    work: async () => dashboardPayload(await collectHealth({ env, fetchImpl, now })),
+  };
 }
 
 function statusCommand({ env, fetchImpl, now, options }) {

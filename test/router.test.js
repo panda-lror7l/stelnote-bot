@@ -113,6 +113,16 @@ test("슬래시 커맨드는 생각 중으로 답하고 결과를 나중에 붙�
   assert.match(patched.embeds[0].description, /<#111>/);
 });
 
+test("대시보드의 제보 버튼은 제보 모달을 띄운다", async () => {
+  const body = JSON.stringify({ type: 3, token: "t", data: { custom_id: "report_from_dashboard" } });
+  const response = await worker.fetch(signedRequest(body), env(), makeCtx());
+  assert.equal(response.status, 200);
+  const parsed = await response.json();
+  assert.equal(parsed.type, 9, "모달 응답(type 9)");
+  assert.equal(parsed.data.custom_id, "report_modal_from_dashboard");
+  assert.equal(parsed.data.components[0].components[0].custom_id, "내용");
+});
+
 test("모르는 상호작용 종류는 안내만 한다", async () => {
   const body = JSON.stringify({ type: 5, token: "t" });
   const response = await worker.fetch(signedRequest(body), env(), makeCtx());

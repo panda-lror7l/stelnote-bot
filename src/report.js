@@ -2,7 +2,8 @@
 //   두 곳 중 한 곳만 성공해도 접수는 된 것으로 보고, 둘 다 실패하면 다시 보내 달라고 안내합니다.
 //   주소·토큰·표 ID 는 시크릿/변수에서만 읽고 로그나 응답에 남기지 않습니다.
 
-import { deferred, readCommand, reply } from "./discord.js";
+import { deferred, modal, readCommand, readModalValue, reply, textInput } from "./discord.js";
+import { REPORT_MODAL_ID } from "./dashboard.js";
 
 const NOTION_VERSION = "2022-06-28";
 const NOTION_API = "https://api.notion.com/v1";
@@ -222,6 +223,86 @@ export function reportResultText({ kind, notion, discord }) {
   return lines.join("\n");
 }
 
+/** 접수할 곳이 하나라도 연결돼 있는지. */
+export function reportReady(env) {
+  const hasNotion = Boolean(env && env.NOTION_TOKEN && env.NOTION_FEEDBACK_TABLE_ID);
+  const hasWebhook = Boolean(env && env.REPORT_WEBHOOK_URL);
+  return hasNotion || hasWebhook;
+}
+
+async function deliverReport({ env, interaction, body, kind, fetchImpl, now }) {
+  const user = (interaction && interaction.member && interaction.member.user) || (interaction && interaction.user) || null;
+  const userId = user ? String(user.id || "") : "";
+  const guildId = interaction && interaction.guild_id ? String(interaction.guild_id) : "";
+  const kv = env && env.STELNOTE_KV;
+
+  const guildName = await guildNameOf({ env, guildId, fetchImpl });
+  const guild = { id: guildId, name: guildName };
+  const notion = await addReportRow({
+    env,
+    row: reportTableRow({ kind, body, user, guild, now }),
+    fetchImpl,
+  });
+  const discord = await sendReportWebhook({
+    env,
+    embed: reportEmbed({ kind, body, user, guild, now }),
+    fetchImpl,
+  });
+  if (notion.ok || discord.ok) await markCooldown(kv, userId, now);
+  return { content: reportResultText({ kind, notion, discord }) };
+}
+
+/** 대시보드에서 여는 제보 입력창. */
+export function reportModal() {
+  return modal({
+    customId: REPORT_MODAL_ID,
+    title: "개발자에게 제보하기",
+    components: [
+      textInput({
+        customId: "내용",
+        label: "어떤 점이 이상한가요?",
+        minLength: REPORT_BODY_MIN,
+        maxLength: REPORT_BODY_MAX,
+        placeholder: "예) /대시보드에 지연 표시가 계속 떠요",
+      }),
+    ],
+  });
+}
+
+/** 대시보드의 제보 모달 처리 — /제보 와 같은 곳으로 보냅니다. */
+export async function reportModalSubmit({ env, interaction, fetchImpl = fetch, now = Date.now() }) {
+  const body = cleanReportBody(readModalValue(interaction, "내용"));
+  const kind = findReportKind("bug");
+
+  if (body.length < REPORT_BODY_MIN || body.length > REPORT_BODY_MAX) {
+    return {
+      response: reply({
+        content: `제보 내용은 ${REPORT_BODY_MIN}자 이상 ${REPORT_BODY_MAX}자까지 보낼 수 있어요.`,
+        ephemeral: true,
+      }),
+    };
+  }
+  if (!reportReady(env)) {
+    return { response: reply({ content: "제보 접수가 아직 연결되지 않았어요.", ephemeral: true }) };
+  }
+
+  const user = (interaction && interaction.member && interaction.member.user) || (interaction && interaction.user) || null;
+  const userId = user ? String(user.id || "") : "";
+  if (await isCoolingDown(env && env.STELNOTE_KV, userId)) {
+    return {
+      response: reply({
+        content: `제보는 ${REPORT_COOLDOWN_SEC}초에 한 번 보낼 수 있어요. 잠시 뒤 다시 보내 주세요.`,
+        ephemeral: true,
+      }),
+    };
+  }
+
+  return {
+    response: deferred({ ephemeral: true }),
+    work: () => deliverReport({ env, interaction, body, kind, fetchImpl, now }),
+  };
+}
+
 /** /제보 처리 — 본인에게만 보이는 안내로 답합니다. */
 export async function reportCommand({ env, interaction, fetchImpl = fetch, now = Date.now() }) {
   const { options } = readCommand(interaction);
@@ -237,15 +318,12 @@ export async function reportCommand({ env, interaction, fetchImpl = fetch, now =
     };
   }
 
-  const hasNotion = Boolean(env && env.NOTION_TOKEN && env.NOTION_FEEDBACK_TABLE_ID);
-  const hasWebhook = Boolean(env && env.REPORT_WEBHOOK_URL);
-  if (!hasNotion && !hasWebhook) {
+  if (!reportReady(env)) {
     return { response: reply({ content: "제보 접수가 아직 연결되지 않았어요.", ephemeral: true }) };
   }
 
   const user = (interaction && interaction.member && interaction.member.user) || (interaction && interaction.user) || null;
   const userId = user ? String(user.id || "") : "";
-  const guildId = interaction && interaction.guild_id ? String(interaction.guild_id) : "";
   const kv = env && env.STELNOTE_KV;
 
   if (await isCoolingDown(kv, userId)) {
@@ -259,21 +337,6 @@ export async function reportCommand({ env, interaction, fetchImpl = fetch, now =
 
   return {
     response: deferred({ ephemeral: true }),
-    work: async () => {
-      const guildName = await guildNameOf({ env, guildId, fetchImpl });
-      const guild = { id: guildId, name: guildName };
-      const notion = await addReportRow({
-        env,
-        row: reportTableRow({ kind, body, user, guild, now }),
-        fetchImpl,
-      });
-      const discord = await sendReportWebhook({
-        env,
-        embed: reportEmbed({ kind, body, user, guild, now }),
-        fetchImpl,
-      });
-      if (notion.ok || discord.ok) await markCooldown(kv, userId, now);
-      return { content: reportResultText({ kind, notion, discord }) };
-    },
+    work: () => deliverReport({ env, interaction, body, kind, fetchImpl, now }),
   };
 }
