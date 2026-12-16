@@ -464,6 +464,43 @@ test("/봇 공지끄기 는 공지 전용 채널을 지우고 웹훅도 정리�
   assert.ok(fetch.calls.some((call) => call.init.method === "DELETE"));
 });
 
+test("/공지 해제 는 공지 전용 채널로도 쓰는 웹훅을 지우지 않는다", async () => {
+  const kv = makeKV({
+    "sub:900:111": JSON.stringify({ guildId: "900", channelId: "111", webhookId: "wh1", webhookToken: "wh-token", memberId: null, importantOnly: false }),
+    "broadcast_channel:900": JSON.stringify({ guildId: "900", channelId: "111", webhookId: "wh1", webhookToken: "wh-token", updatedAt: "2026-12-16T00:00:00.000Z" }),
+  });
+  const env = envWith(kv);
+  const result = await run(
+    { interaction: interactionOf({ name: "공지", sub: "해제", options: [{ name: "채널", type: 7, value: "111" }] }) },
+    env
+  );
+  const payload = await result.work();
+  assert.match(payload.embeds[0].title, /공지 알림을 껐어요/);
+  assert.equal(await kv.get("sub:900:111"), null);
+  assert.equal(env.__fetch.calls.some((call) => call.init.method === "DELETE"), false, "공지 전용 웹훅은 남긴다");
+  assert.equal((await kv.get("broadcast_channel:900", "json")).webhookId, "wh1");
+});
+
+test("/공지 설정 을 다시 해도 공지 전용 채널로 쓰던 웹훅 기록을 새 웹훅으로 맞춘다", async () => {
+  const kv = makeKV({
+    "sub:900:111": JSON.stringify({ guildId: "900", channelId: "111", webhookId: "wh1", webhookToken: "wh-token", memberId: null, importantOnly: false }),
+    "broadcast_channel:900": JSON.stringify({ guildId: "900", channelId: "111", webhookId: "wh1", webhookToken: "wh-token", updatedAt: "2026-12-16T00:00:00.000Z" }),
+  });
+  const env = envWith(kv, {
+    ...baseRoutes,
+    "/channels/111/webhooks": () => jsonResponse({ id: "wh2", token: "wh-token-2", channel_id: "111", name: "스텔노트 알림" }),
+  });
+  const result = await run(
+    { interaction: interactionOf({ name: "공지", sub: "설정", options: [{ name: "채널", type: 7, value: "111" }], resolved: { channels: { 111: { type: 0 } } } }) },
+    env
+  );
+  await result.work();
+  const saved = await kv.get("broadcast_channel:900", "json");
+  assert.equal(saved.webhookId, "wh2", "새로 만든 웹훅 id");
+  assert.equal(saved.webhookToken, "wh-token-2");
+  assert.ok(env.__fetch.calls.some((call) => call.init.method === "DELETE"), "예전 웹훅을 지운다");
+});
+
 test("/봇 공지받기 는 텍스트·공지 채널이 아니면 거절한다", async () => {
   const kv = makeKV();
   const env = envWith(kv);

@@ -344,6 +344,18 @@ function setupNotice({ env, kv, fetchImpl, now, guildId, options, resolved }) {
           createdAt: new Date(now).toISOString(),
         });
 
+        // 이 채널의 구독 웹훅이 `/봇 공지받기` 의 공지 전용 채널이기도 하면 새 웹훅으로 기록을 맞춰 둔다.
+        const designated = await getBroadcastChannel(kv, guildId).catch(() => null);
+        if (designated && designated.channelId === channelId && previous && designated.webhookId === previous.webhookId) {
+          await saveBroadcastChannel(kv, {
+            guildId,
+            channelId,
+            webhookId: webhook.id,
+            webhookToken: webhook.token,
+            updatedAt: new Date(now).toISOString(),
+          });
+        }
+
         // 첫 구독이면 지금 글들을 '이미 본 것'으로 적어 두어 지난 글이 몰려가지 않게 합니다.
         await ensureSnapshot(env, { fetchImpl, now });
 
@@ -562,7 +574,12 @@ function removeNotice({ kv, fetchImpl, guildId, options }) {
             ],
           };
         }
-        if (existing.webhookId && existing.webhookToken) {
+        // 그 웹훅이 `/봇 공지받기` 의 공지 전용 채널로도 쓰이고 있으면 웹훅은 남겨 둔다.
+        const designated = await getBroadcastChannel(kv, guildId).catch(() => null);
+        const keepWebhook = Boolean(
+          designated && designated.channelId === channelId && existing.webhookId && designated.webhookId === existing.webhookId
+        );
+        if (!keepWebhook && existing.webhookId && existing.webhookToken) {
           await deleteWebhook({
             webhookId: existing.webhookId,
             webhookToken: existing.webhookToken,
