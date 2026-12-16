@@ -3,6 +3,7 @@
 //                       대시보드의 [제보] 버튼 → 모달 → 접수
 //                       제보 카드의 [💬 답변하기] · 우클릭 메뉴 · /답변 → DM 답장
 //   POST /api/broadcast 개인 봇의 /모든서버공지 (x-broadcast-secret 헤더)
+//   GET  /api/events    개인 봇 /서버현황 2페이지 — 서버별 알림 설정·해제 기록 (같은 시크릿)
 //   GET  /              봇 소개(사람이 열어 보는 페이지)
 //   Cron */1 * * * *    새 카페 글·새 생방송을 웹훅으로 알림
 //
@@ -26,6 +27,7 @@ import { InteractionType, deferred, patchOriginal, pong, reply, verifySignature 
 import { commandHelp, runCommand } from "./commands.js";
 import { runWatch } from "./watch.js";
 import { BROADCAST_PATH, handleBroadcast } from "./broadcast.js";
+import { EVENTS_PATH, handleEventsRequest } from "./events.js";
 import { REPORT_BUTTON_ID, REPORT_MODAL_ID } from "./dashboard.js";
 import { reportModal, reportModalSubmit } from "./report.js";
 import {
@@ -191,6 +193,8 @@ export default {
     if (request.method === "GET" || request.method === "HEAD") {
       if (path === "/" || path === "/index.html") return landingPage();
       if (path === "/health") return json({ ok: true, name: APP_NAME_EN, api: API_BASE });
+      // 개인 봇(tabi-my-bot) `/서버현황` 2페이지가 읽는 서버 변동 기록 — BROADCAST_SECRET 으로 잠급니다.
+      if (path === EVENTS_PATH) return handleEventsRequest({ request, env });
       if (path === "/commands") return json({ ok: true, ...commandHelp() });
       return json({ ok: false, error: "not_found" }, 404);
     }

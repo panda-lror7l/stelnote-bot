@@ -527,7 +527,11 @@ test("/봇 공지받기 수신:받지 않기 는 한 번도 설정 안 한 서�
   assert.match(payload.embeds[0].description, /이제 봇 업데이트·운영 공지를 받지 않아요/);
   const saved = await kv.get("broadcast_channel:900", "json");
   assert.equal(saved.enabled, false);
-  assert.equal(env.__fetch.calls.length, 0, "웹훅을 건드리지 않는다");
+  assert.equal(
+    env.__fetch.calls.some((call) => /\/webhooks\//.test(call.url) || ["POST", "DELETE", "PATCH"].includes(call.init.method)),
+    false,
+    "웹훅을 건드리지 않는다(서버 이름 조회만 가능)"
+  );
 });
 
 test("/봇 공지받기 수신:받지 않기 는 구독 웹훅과 같이 쓰는 웹훅을 지우지 않는다", async () => {

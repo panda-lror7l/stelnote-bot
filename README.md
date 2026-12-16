@@ -87,11 +87,27 @@
              ├─▶ 스텔노트 팬 API ─▶ stelnote-bot(Cloudflare Worker) ─▶ 디스코드 웹훅
 치지직 생방송 ┘                        ├ 슬래시 커맨드 (Ed25519 서명 검증)
                                       ├ POST /api/broadcast (개인 봇의 /모든서버공지)
-                                      └ KV: 알림 구독 목록 + 서버별 공지 전용 채널 + 최근 확인 스냅샷
+                                      ├ GET  /api/events    (개인 봇 /서버현황 2페이지용 변동 기록, 같은 시크릿)
+                                      └ KV: 알림 구독 목록 + 서버별 공지 전용 채널 + 최근 확인 스냅샷 + 변동 기록(events:server)
 ```
 
 - 알림 설정은 서버별·채널별로 KV 에 저장되고, 웹훅이 지워지거나 채널이 사라지면 다음 확인 때 자동으로 정리됩니다.
 - 무료 한도(KV 하루 쓰기 1,000회·목록 조회 1,000회) 안에서 돌도록, 바뀐 게 없으면 KV 에 쓰지 않고 구독 목록은 색인(`subs:all`) 한 번 읽기로 가져옵니다.
+
+## 📜 서버 변동 기록 (`GET /api/events`)
+
+`/공지 설정`·`/공지 해제`, `/봇 공지받기` 로 서버의 알림 설정이 바뀔 때마다 KV `events:server` 에 최근 50건을 남깁니다 —
+`{ type: "notice_on" | "notice_off", guildId, guildName, actor, detail, at }`. 개인 봇의 `/서버현황` 2페이지가 이 기록을 읽어 갑니다.
+
+```
+GET /api/events?limit=50
+x-broadcast-secret: <BROADCAST_SECRET 과 같은 값>
+-> { "ok": true, "count": 1, "events": [ { "type": "notice_on", "guildId": "…", "guildName": "타비 & 스텔", "actor": "지용", "detail": "공지 알림 · #공지-알림", "at": 1797457770000 } ] }
+```
+
+- `BROADCAST_SECRET` 시크릿이 없으면 503, 헤더(`x-broadcast-secret` 또는 `Authorization: Bearer`)가 틀리면 401 입니다.
+- 서버 이름은 HTTP 상호작용 본문에 없어서 봇 토큰으로 `GET /guilds/{id}` 를 한 번 불러 찾고 KV `guild:name:{id}` 에 하루 동안 캐시합니다(실패하면 캐시 이름 또는 빈 문자열).
+- 기록에는 웹훅 주소·토큰을 넣지 않습니다.
 
 ## 📢 모든 서버 공지 (`POST /api/broadcast`)
 

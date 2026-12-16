@@ -38,6 +38,7 @@ import { ensureSnapshot } from "./watch.js";
 import { collectHealth, dashboardPayload } from "./dashboard.js";
 import { REPORT_CHOICES, REPORT_BODY_MAX, REPORT_BODY_MIN, reportCommand } from "./report.js";
 import { replyCommand } from "./reply.js";
+import { recordInteractionEvent } from "./events.js";
 
 const TEXT_CHANNEL_TYPES = [0, 5];
 const CHANNEL_TYPE_NAME = { 0: "텍스트", 5: "공지", 2: "음성", 4: "카테고리", 13: "스테이지", 15: "포럼" };
@@ -249,7 +250,7 @@ export async function runCommand({ interaction, env, fetchImpl = fetch, now = Da
 
   if (name === "상태") return statusCommand({ env, fetchImpl, now, options });
   if (name === "대시보드") return dashboardCommand({ env, fetchImpl, now });
-  if (name === "공지") return noticeCommand({ env, fetchImpl, now, guildId, sub, options, resolved });
+  if (name === "공지") return noticeCommand({ env, interaction, fetchImpl, now, guildId, sub, options, resolved });
   if (name === "봇") return botNoticeCommand({ env, interaction, fetchImpl, now, guildId, sub, options, resolved });
   if (name === "제보") return reportCommand({ env, interaction, fetchImpl, now });
   if (name === "답변") return replyCommand({ env, interaction, fetchImpl, now });
@@ -284,21 +285,21 @@ function statusCommand({ env, fetchImpl, now, options }) {
   };
 }
 
-function noticeCommand({ env, fetchImpl, now, guildId, sub, options, resolved }) {
+function noticeCommand({ env, interaction, fetchImpl, now, guildId, sub, options, resolved }) {
   const kv = env && env.STELNOTE_KV;
   if (!kv) {
     return { response: reply({ content: "저장소가 연결되지 않았어요.", ephemeral: true }) };
   }
 
-  if (sub === "설정") return setupNotice({ env, kv, fetchImpl, now, guildId, options, resolved });
+  if (sub === "설정") return setupNotice({ env, kv, interaction, fetchImpl, now, guildId, options, resolved });
   if (sub === "보기") return viewNotices({ env, fetchImpl, now, options });
-  if (sub === "해제") return removeNotice({ kv, fetchImpl, guildId, options });
+  if (sub === "해제") return removeNotice({ env, kv, interaction, fetchImpl, now, guildId, options, resolved });
   if (sub === "목록") return listNotices({ kv, guildId });
 
   return { response: reply({ content: "`/공지 설정 · 보기 · 해제 · 목록` 중에서 골라 주세요.", ephemeral: true }) };
 }
 
-function setupNotice({ env, kv, fetchImpl, now, guildId, options, resolved }) {
+function setupNotice({ env, kv, interaction, fetchImpl, now, guildId, options, resolved }) {
   const channelId = options["채널"] ? String(options["채널"]) : "";
   const memberId = options["멤버"] ? String(options["멤버"]) : null;
   const importantOnly = Boolean(options["중요만"]);
@@ -424,6 +425,29 @@ function setupNotice({ env, kv, fetchImpl, now, guildId, options, resolved }) {
         // 첫 구독이면 지금 글들을 '이미 본 것'으로 적어 두어 지난 글이 몰려가지 않게 합니다.
         await ensureSnapshot(env, { fetchImpl, now });
 
+        // /서버현황 2페이지 기록 — 설정했다는 사실만 남깁니다(웹훅 주소·토큰은 넣지 않습니다).
+        const channelName = channel && channel.name ? String(channel.name) : "";
+        const detailParts = ["공지 알림"];
+        if (channelName) detailParts.push(`#${channelName}`);
+        if (memberId) detailParts.push(memberName(memberId));
+        if (types === "cafe") detailParts.push("카페 공지만");
+        else if (types === "live") detailParts.push("방송 시작만");
+        if (importantOnly) detailParts.push("중요만");
+        try {
+          await recordInteractionEvent({
+            env,
+            kv,
+            interaction,
+            guildId,
+            type: "notice_on",
+            detail: detailParts.join(" · "),
+            fetchImpl,
+            now,
+          });
+        } catch {
+          // 기록을 못 남겨도 설정은 그대로 성공입니다.
+        }
+
         return { embeds: [setupEmbed(saved)] };
       } catch {
         return { embeds: [errorEmbed("설정을 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.")] };
@@ -504,7 +528,7 @@ function broadcastReceiveCommand({ env, kv, interaction, fetchImpl, now, guildId
   if (!mode) {
     return { response: reply({ content: "`수신` 은 **받기** 또는 **받지 않기** 중에서 골라 주세요.", ephemeral: true }) };
   }
-  if (mode === "off") return disableBroadcastChannel({ kv, fetchImpl, now, guildId });
+  if (mode === "off") return disableBroadcastChannel({ env, kv, interaction, fetchImpl, now, guildId, resolved });
   return setupBroadcastChannel({ env, kv, interaction, fetchImpl, now, guildId, options, resolved });
 }
 
@@ -614,6 +638,23 @@ function setupBroadcastChannel({ env, kv, interaction, fetchImpl, now, guildId, 
           }
         }
 
+        // /서버현황 2페이지 기록 — 봇 공지를 받기로 한 서버.
+        const noticeChannelName = channel && channel.name ? String(channel.name) : "";
+        try {
+          await recordInteractionEvent({
+            env,
+            kv,
+            interaction,
+            guildId,
+            type: "notice_on",
+            detail: `봇 공지 받기${noticeChannelName ? ` · #${noticeChannelName}` : ""}`,
+            fetchImpl,
+            now,
+          });
+        } catch {
+          // 기록을 못 남겨도 설정은 그대로 성공입니다.
+        }
+
         return {
           embeds: [
             broadcastChannelSetEmbed({
@@ -634,7 +675,7 @@ function setupBroadcastChannel({ env, kv, interaction, fetchImpl, now, guildId, 
 }
 
 /** `/봇 공지받기 수신:받지 않기` — 구독 채널이 있어도 이 서버로는 공지를 보내지 않습니다. */
-function disableBroadcastChannel({ kv, fetchImpl, now, guildId }) {
+function disableBroadcastChannel({ env, kv, interaction, fetchImpl, now, guildId, resolved }) {
   return {
     response: deferred({ ephemeral: true }),
     work: async () => {
@@ -657,6 +698,29 @@ function disableBroadcastChannel({ kv, fetchImpl, now, guildId }) {
             }
           }
         }
+        // /서버현황 2페이지 기록 — 봇 공지 받기를 껐습니다.
+        let offChannelName = "";
+        try {
+          const resolvedChannel = resolved && resolved.channels ? resolved.channels[previous && previous.channelId] : null;
+          offChannelName = resolvedChannel && resolvedChannel.name ? String(resolvedChannel.name) : "";
+        } catch {
+          offChannelName = "";
+        }
+        try {
+          await recordInteractionEvent({
+            env,
+            kv,
+            interaction,
+            guildId,
+            type: "notice_off",
+            detail: `봇 공지 받기 끄기${offChannelName ? ` · #${offChannelName}` : ""}`,
+            fetchImpl,
+            now,
+          });
+        } catch {
+          // 기록을 못 남겨도 설정은 그대로 성공입니다.
+        }
+
         return {
           embeds: [
             broadcastChannelDisabledEmbed({
@@ -694,7 +758,7 @@ function viewNotices({ env, fetchImpl, now, options }) {
   };
 }
 
-function removeNotice({ kv, fetchImpl, guildId, options }) {
+function removeNotice({ env, kv, interaction, fetchImpl, now, guildId, options, resolved }) {
   const channelId = options["채널"] ? String(options["채널"]) : "";
   if (!guildId || !channelId) {
     return { response: reply({ content: "알림을 끌 채널을 골라 주세요.", ephemeral: true }) };
@@ -725,6 +789,28 @@ function removeNotice({ kv, fetchImpl, guildId, options }) {
           });
         }
         await deleteSubscription(kv, guildId, channelId);
+        // /서버현황 2페이지 기록 — 알림을 껐습니다.
+        let removedChannelName = "";
+        try {
+          const resolvedChannel = resolved && resolved.channels ? resolved.channels[channelId] : null;
+          removedChannelName = resolvedChannel && resolvedChannel.name ? String(resolvedChannel.name) : "";
+        } catch {
+          removedChannelName = "";
+        }
+        try {
+          await recordInteractionEvent({
+            env,
+            kv,
+            interaction,
+            guildId,
+            type: "notice_off",
+            detail: `공지 해제${removedChannelName ? ` · #${removedChannelName}` : ""}`,
+            fetchImpl,
+            now,
+          });
+        } catch {
+          // 기록을 못 남겨도 해제는 그대로 성공입니다.
+        }
         return { embeds: [removedEmbed(channelId)] };
       } catch {
         return { embeds: [errorEmbed("알림을 끄지 못했어요. 잠시 뒤 다시 시도해 주세요.")] };
