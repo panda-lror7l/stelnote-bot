@@ -10,7 +10,7 @@ import {
   memberColor,
   memberName,
 } from "./config.js";
-import { clampLines, durationText, elapsedText, numberText, timeAgo, timeFull, timeShort, truncate } from "./format.js";
+import { clampLines, durationText, elapsedText, numberText, timeAgo, timeFull, timeShort, toUnixSeconds, truncate } from "./format.js";
 import { normalizeTypes } from "./store.js";
 
 // /공지 설정 의 '종류' 선택지와 안내 문구
@@ -52,6 +52,21 @@ export function errorEmbed(text, { title = "처리하지 못했어요" } = {}) {
 function tagsText(tags) {
   const list = Array.isArray(tags) ? tags : [];
   return list.length ? list.map((tag) => `\`${tag}\``).join(" ") : "";
+}
+
+/** 카페 글 작성 시각 — 디스코드가 보는 사람 기기 시간대로 그려 줍니다. */
+function noticeWhen(notice) {
+  const seconds = toUnixSeconds(notice && notice.timestamp);
+  if (seconds === null) return null;
+  return { full: `<t:${seconds}:f>`, rel: `<t:${seconds}:R>` };
+}
+
+/** 본문 미리보기 한 줄. 없으면 카페에서 보도록 짧게 안내합니다. */
+function previewLine(notice, max = 180) {
+  const text = truncate(notice && notice.preview, max);
+  if (text) return `> ${text}`;
+  if (notice && notice.previewLocked) return "> 🔒 회원 전용 글이라 본문 미리보기를 불러올 수 없어요.";
+  return "> 본문 미리보기는 카페에서 확인해 주세요.";
 }
 
 /** /상태 — 전체 현황. 생방·방종·휴방·일정공지·대기로 나눠 보여 줍니다. */
@@ -204,7 +219,7 @@ export function memberStatusEmbed(row, { now = Date.now() } = {}) {
   return embed;
 }
 
-/** /공지 보기 — 최신 목록. */
+/** /공지 보기 — 최신 목록. 작성 시각과 본문 한 줄을 같이 보여 줍니다. */
 export function noticesEmbed(payload, { now = Date.now(), label = "" } = {}) {
   const notices = Array.isArray(payload.notices) ? payload.notices : [];
   if (!notices.length) {
@@ -218,9 +233,14 @@ export function noticesEmbed(payload, { now = Date.now(), label = "" } = {}) {
   const lines = notices.map((notice) => {
     const tags = tagsText(notice.tags);
     const head = tags ? `${tags} ` : "";
-    const title = `**[${truncate(notice.title || "(제목 없음)", 90)}](${notice.url})**`;
-    const when = notice.timestamp ? ` · ${timeAgo(notice.timestamp, now)}` : "";
-    return `${head}${title}\n> ${notice.memberName}${when}`;
+    const titleText = truncate(notice.title || "(제목 없음)", 90);
+    const title = `**[${titleText}](${notice.url})**`;
+    const when = noticeWhen(notice);
+    const meta = [notice.memberName, when ? when.rel : ""].filter(Boolean).join(" · ");
+    const preview = truncate(notice.preview, 80);
+    // 제목과 본문이 같은 짧은 글은 미리보기를 한 번만 보여 줍니다.
+    const body = preview && preview !== titleText ? `\n> ${preview}` : "";
+    return `${head}${title}\n> ${meta}${body}`;
   });
   return {
     title: label ? `📋 카페 공지 · ${label}` : "📋 카페 공지",
@@ -231,7 +251,7 @@ export function noticesEmbed(payload, { now = Date.now(), label = "" } = {}) {
   };
 }
 
-/** 새 카페 글이 올라왔을 때 웹훅으로 보내는 임베드. */
+/** 새 카페 글이 올라왔을 때 웹훅으로 보내는 임베드. 작성 시각과 본문 앞부분을 같이 보여 줍니다. */
 export function noticeAlertEmbed(notice) {
   const member = findMember(notice.memberId);
   const embed = {
@@ -241,8 +261,13 @@ export function noticeAlertEmbed(notice) {
     color: memberColor(notice.memberId),
     footer: { text: "스텔노트 카페 새 글 · 비공식 봇" },
   };
+  const lines = [];
+  const when = noticeWhen(notice);
+  if (when) lines.push(`🕘 ${when.full} · ${when.rel}`);
+  lines.push(previewLine(notice));
   const tags = tagsText(notice.tags);
-  if (tags) embed.description = tags;
+  if (tags) lines.push(tags);
+  embed.description = lines.join("\n");
   if (notice.timestamp) embed.timestamp = notice.timestamp;
   if (member && member.cafe) embed.fields = [{ name: "게시판", value: notice.menuName || member.name, inline: true }];
   return embed;

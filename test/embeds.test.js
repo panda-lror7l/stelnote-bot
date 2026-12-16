@@ -206,3 +206,51 @@ test("글자 다듬기 유틸", () => {
   assert.deepEqual(mergeSeenIds(["1", "2"], [{ id: "3" }, { id: "1" }]), ["1", "2", "3"]);
   assert.deepEqual(mergeSeenIds([], [{ id: "1" }], 1), ["1"]);
 });
+
+test("카페 알림은 작성 시각과 본문 앞부분을 함께 보여 준다", () => {
+  const target = notice({
+    id: 4000,
+    title: "오늘 방송!",
+    tags: ["공지"],
+    minutesAgo: 8,
+    preview: "오후 9시에 방송 켤게요! 오고 싶긴한데 일정이 늦게 끝나서 10시에 올 수도 있을 것 같슴니다🥺",
+  });
+  const embed = noticeAlertEmbed(target);
+  assertEmbedLimits(embed);
+
+  const seconds = Math.floor(Date.parse(target.timestamp) / 1000);
+  const lines = embed.description.split("\n");
+  assert.equal(lines[0], `🕘 <t:${seconds}:f> · <t:${seconds}:R>`);
+  assert.equal(lines[1], "> 오후 9시에 방송 켤게요! 오고 싶긴한데 일정이 늦게 끝나서 10시에 올 수도 있을 것 같슴니다🥺");
+  assert.equal(lines[2], "`공지`");
+  assert.equal(embed.timestamp, target.timestamp);
+  assert.equal(embed.fields[0].name, "게시판");
+});
+
+test("본문을 못 읽은 글은 카페로 짧게 안내한다", () => {
+  const locked = noticeAlertEmbed(notice({ id: 4001, title: "회원 전용", preview: null, previewLocked: true }));
+  assert.match(locked.description, /회원 전용 글이라 본문 미리보기를 불러올 수 없어요/);
+
+  const missing = noticeAlertEmbed(notice({ id: 4002, title: "사진 글", preview: null }));
+  assert.match(missing.description, /본문 미리보기는 카페에서 확인해 주세요/);
+  assert.doesNotMatch(missing.description, /회원 전용/);
+});
+
+test("본문 미리보기가 없던 시절 응답도 그대로 그린다", () => {
+  const embed = noticeAlertEmbed(notice({ id: 4003, title: "옛 글" }));
+  assert.match(embed.description, /본문 미리보기는 카페에서 확인해 주세요/);
+  assert.ok(embed.description.startsWith("🕘 <t:"));
+});
+
+test("/공지 보기 목록에도 작성 시각과 본문 한 줄이 붙는다", () => {
+  const notices = [
+    notice({ id: 5000, title: "휴방 안내", tags: ["휴방"], minutesAgo: 3, preview: "오늘은 쉬어 갑니다. 내일 봬요!" }),
+    notice({ id: 5001, title: "사진 글", minutesAgo: 30, preview: null, previewLocked: true }),
+  ];
+  const embed = noticesEmbed({ ok: true, notices }, { now: NOW });
+  assertEmbedLimits(embed);
+  const seconds = Math.floor(Date.parse(notices[0].timestamp) / 1000);
+  assert.match(embed.description, new RegExp(`\\*\\*\\[휴방 안내\\]\\(https://cafe\\.naver\\.com/tteokbokk1/5000\\)\\*\\*\\n> 아라하시 타비 · <t:${seconds}:R>\\n> 오늘은 쉬어 갑니다\\.`));
+  assert.doesNotMatch(embed.description, /회원 전용 글이라/);
+  assert.match(embed.description, /\*\*\[사진 글\]/);
+});
