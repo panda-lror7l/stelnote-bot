@@ -417,3 +417,123 @@ test("구독이 없으면 API 를 부르지 않고 끝난다", async () => {
   assert.equal(result.skipped, "no-subscriptions");
   assert.equal(env.__fetch.calls.length, 0);
 });
+
+// ---------- 구독 멘션 ----------
+
+function noticeRunEnv(kv, routes = {}) {
+  return envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: 1002, memberId: "tabi" }), notice({ id: 1001 })] }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+    ...routes,
+  });
+}
+
+function noticeRunKv(subscription) {
+  return makeKV({
+    "sub:900:111": JSON.stringify(subscription),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["1001"] }),
+    "snap:live": JSON.stringify({ live: {} }),
+  });
+}
+
+for (const [mentionType, expected] of [
+  ["everyone", { content: "@everyone", allowed_mentions: { parse: ["everyone"] } }],
+  ["here", { content: "@here", allowed_mentions: { parse: ["everyone"] } }],
+  ["role", { content: "<@&777>", allowed_mentions: { roles: ["777"] } }],
+  ["owner", { content: "<@555>", allowed_mentions: { users: ["555"] } }],
+]) {
+  test(`카페 공지 알림에 멘션 ${mentionType} 을 함께 보낸다`, async () => {
+    const kv = noticeRunKv(sub({ mentionType, mentionRoleId: "777", mentionOwnerId: "555" }));
+    const env = noticeRunEnv(kv);
+    const deliver = recorder();
+    await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+    assert.equal(deliver.sent.length, 1);
+    const payload = deliver.sent[0].payload;
+    assert.equal(payload.content, expected.content);
+    assert.deepEqual(payload.allowed_mentions, expected.allowed_mentions);
+    assert.equal(payload.embeds.length, 1, "임베드는 그대로 함께 간다");
+  });
+}
+
+test("멘션 설정이 없는 구독은 지금까지처럼 임베드만 보낸다", async () => {
+  const kv = noticeRunKv(sub());
+  const env = noticeRunEnv(kv);
+  const deliver = recorder();
+  await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+  assert.equal(deliver.sent[0].payload.content, undefined);
+  assert.equal(deliver.sent[0].payload.allowed_mentions, undefined);
+});
+
+test("멘션:서버장 인데 저장된 id 가 없으면 발송 때 길드에서 읽는다", async () => {
+  const kv = noticeRunKv(sub({ mentionType: "owner" }));
+  const env = noticeRunEnv(kv, { "/guilds/900": () => jsonResponse({ id: "900", owner_id: "4321" }) });
+  env.DISCORD_BOT_TOKEN = "bot-token";
+  const deliver = recorder();
+  await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+  assert.equal(deliver.sent[0].payload.content, "<@4321>");
+  const guildCall = env.__fetch.calls.find((call) => call.url.includes("/guilds/900"));
+  assert.ok(guildCall);
+  assert.equal(guildCall.init.headers.authorization, "Bot bot-token");
+});
+
+test("생방송 시작 알림에도 구독 멘션이 붙는다", async () => {
+  const kv = makeKV({
+    "sub:900:111": JSON.stringify(sub({ mentionType: "everyone" })),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["1001"] }),
+    "snap:live": JSON.stringify({ live: {} }),
+  });
+  const env = envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: "1001" })] }),
+    "/api/status": () => jsonResponse(statusPayload({ live: [{ memberId: "tabi", title: "저녁 토크", openedAt: "2026-12-13T12:50:00.000Z" }] })),
+  });
+  const deliver = recorder();
+  await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+  assert.equal(deliver.sent.length, 1);
+  assert.equal(deliver.sent[0].payload.content, "@everyone");
+  assert.match(deliver.sent[0].payload.embeds[0].title, /방송이 시작됐어요|LIVE|🔴/);
+});
+
+test("늦은 일정 PATCH 는 멘션을 다시 달지 않고 임베드만 고친다", async () => {
+  const pending = () =>
+    notice({ id: 7100, memberId: "lize", memberName: "아카네 리제", title: "오늘 방송", preview: null, previewLocked: true, scheduleHint: null });
+  const kv = makeKV({
+    "sub:900:111": JSON.stringify(sub({ mentionType: "everyone" })),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["1001"] }),
+    "snap:live": JSON.stringify({ live: {} }),
+  });
+  const env = envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [pending(), notice({ id: "1001" })] }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+  const sent = [];
+  const deliver = async ({ payload }) => {
+    sent.push(payload);
+    return { ok: true, status: 200, messageId: "msg-7100" };
+  };
+  await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+  assert.equal(sent[0].content, "@everyone", "처음 보낼 때는 한 번 ping 한다");
+
+  const later = envWith(kv, {
+    "/api/notices": () =>
+      jsonResponse({ notices: [{ ...pending(), scheduleHint: "18:20 · 방송 예정", broadcastTime: "18:20" }, notice({ id: "1001" })] }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+  const patched = [];
+  await runWatch({
+    env: later,
+    fetchImpl: later.__fetch,
+    now: NOW + 2 * 60 * 1000,
+    deliver: recorder(),
+    patch: async ({ payload }) => {
+      patched.push(payload);
+      return { ok: true, status: 200 };
+    },
+  });
+  assert.equal(patched.length, 1);
+  assert.equal(patched[0].content, undefined, "수정할 때 content 를 다시 보내지 않아 핑이 유지된다");
+  assert.equal(patched[0].allowed_mentions, undefined);
+  assert.ok(patched[0].embeds.length);
+});

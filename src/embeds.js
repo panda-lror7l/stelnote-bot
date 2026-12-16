@@ -323,19 +323,29 @@ export function setupEmbed(subscription) {
     "",
     `• 대상: ${member ? `**${member.name}**` : `**전체 ${NOTICE_MEMBERS.length}명**`}`,
     `• 알림 종류: **${ALERT_TYPE_LABEL[types]}**`,
+    `• 멘션: ${mentionLabel(subscription)}`,
   ];
   if (types !== "live") {
     lines.push(`• 범위: ${subscription.importantOnly ? "**중요 표시가 붙은 글만**" : "**모든 새 글**"} (1분마다 확인)`);
   } else {
     lines.push("• 확인 주기: 1분마다");
   }
-  lines.push("", "끄고 싶을 때는 `/공지 해제` 를 쓰면 돼요.");
+  lines.push("", "바꾸려면 `/공지 설정` 을 다시 쓰면 되고, 끄고 싶을 때는 `/공지 해제` 를 쓰면 돼요.");
   return {
     title: "✅ 공지 알림을 걸었어요",
     description: lines.join("\n"),
     color: COLOR.ok,
     footer: FOOTER,
   };
+}
+
+/** 멘션 설정을 짧게 — 목록·설정 결과에서 씁니다. */
+export function mentionLabel({ mentionType = "none", mentionRoleId = "", mentionOwnerId = "" } = {}) {
+  if (mentionType === "everyone") return "**@everyone**";
+  if (mentionType === "here") return "**@here**";
+  if (mentionType === "owner") return mentionOwnerId ? `**서버장** (<@${mentionOwnerId}>)` : "**서버장**";
+  if (mentionType === "role" && mentionRoleId) return `<@&${mentionRoleId}> 역할`;
+  return "없음 (임베드만)";
 }
 
 /** /공지 해제 결과. */
@@ -348,8 +358,8 @@ export function removedEmbed(channelId) {
   };
 }
 
-/** /봇 공지받기 결과 — 봇 업데이트·운영 공지를 받을 전용 채널. */
-export function broadcastChannelSetEmbed({ channelId, reused = false, previousChannelId = "" } = {}) {
+/** /봇 공지받기 결과 — 봇 업데이트·운영 공지를 받을 전용 채널과 ping 대상. */
+export function broadcastChannelSetEmbed({ channelId, reused = false, previousChannelId = "", mentionType = "none", mentionRoleId = "", mentionOwnerId = "" } = {}) {
   const lines = [];
   if (reused) lines.push(`<#${channelId}> 채널에 이미 있는 **스텔노트 알림** 웹훅을 공지 채널로 연결했어요.`);
   else lines.push(`<#${channelId}> 채널에 **스텔노트 알림** 웹훅을 만들었어요.`);
@@ -357,8 +367,9 @@ export function broadcastChannelSetEmbed({ channelId, reused = false, previousCh
     lines.push(`이전 공지 채널(<#${previousChannelId}>) 대신 이 채널로 보내요.`);
   }
   lines.push("", "앞으로 봇 업데이트·운영 공지는 이 서버의 이 채널로 보내요.");
+  lines.push(mentionLine({ mentionType, mentionRoleId, mentionOwnerId }));
   lines.push("카페 공지·생방송 알림은 `/공지 설정` 으로 따로 받을 수 있어요.");
-  lines.push("바꾸거나 끄려면 다시 `/봇 공지받기` 또는 `/봇 공지끄기` 를 쓰면 돼요.");
+  lines.push("바꾸거나 끄려면 다시 `/봇 공지받기` 에서 **받기 · 받지 않기** 를 고르면 돼요.");
   return {
     title: "✅ 봇 공지를 받을 채널을 정했어요",
     description: lines.join("\n"),
@@ -367,13 +378,29 @@ export function broadcastChannelSetEmbed({ channelId, reused = false, previousCh
   };
 }
 
-/** /봇 공지끄기 결과. */
-export function broadcastChannelRemovedEmbed(channelId = "") {
+/** 멘션 설정을 한 줄 한국어로. */
+export function mentionLine({ mentionType = "none", mentionRoleId = "", mentionOwnerId = "" } = {}) {
+  if (mentionType === "everyone") return "공지를 보낼 때 **@everyone** 을 함께 ping 해요.";
+  if (mentionType === "here") return "공지를 보낼 때 **@here** 을 함께 ping 해요.";
+  if (mentionType === "owner") {
+    return mentionOwnerId
+      ? `공지를 보낼 때 **서버장**(<@${mentionOwnerId}>)을 함께 ping 해요.`
+      : "공지를 보낼 때 **서버장**을 함께 ping 해요(발송할 때 서버장을 다시 확인해요).";
+  }
+  if (mentionType === "role" && mentionRoleId) return `공지를 보낼 때 <@&${mentionRoleId}> 역할을 함께 ping 해요.`;
+  return "ping 없이 임베드만 보내요 — `멘션` 으로 @everyone·@here·서버장·역할을 고를 수 있어요.";
+}
+
+/** /봇 공지받기 수신:받지 않기 결과. */
+export function broadcastChannelDisabledEmbed({ channelId = "", hadChannel = false } = {}) {
+  const lines = [];
+  if (channelId && hadChannel) lines.push(`<#${channelId}> 채널로 가던 봇 업데이트·운영 공지를 멈췄어요.`);
+  else lines.push("이 서버는 이제 봇 업데이트·운영 공지를 받지 않아요.");
+  lines.push("카페 공지·생방송 알림 채널이 걸려 있어도 봇 공지는 이 서버로 보내지 않아요.");
+  lines.push("다시 받으려면 `/봇 공지받기 수신:받기` 를 쓰면 돼요.");
   return {
-    title: "🧹 봇 공지 수신을 껐어요",
-    description: channelId
-      ? `<#${channelId}> 채널로 가던 봇 업데이트·운영 공지를 멈췄어요.`
-      : "봇 업데이트·운영 공지 수신을 멈췄어요.",
+    title: "🔕 봇 공지 수신을 껐어요",
+    description: lines.join("\n"),
     color: COLOR.neutral,
     footer: FOOTER,
   };
@@ -395,7 +422,8 @@ export function listEmbed(subs) {
     const types = normalizeTypes(sub.types);
     const kind = types === "all" ? "" : ` · ${ALERT_TYPE_LABEL[types]}`;
     const only = sub.importantOnly ? " · 중요만" : "";
-    return `• <#${sub.channelId}> — ${who}${kind}${only}`;
+    const ping = sub.mentionType && sub.mentionType !== "none" ? ` · ping ${mentionLabel(sub)}` : "";
+    return `• <#${sub.channelId}> — ${who}${kind}${only}${ping}`;
   });
   return {
     title: `🔔 이 서버의 공지 알림 ${subs.length}개`,

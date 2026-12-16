@@ -2,7 +2,8 @@
 // 무료 한도를 아끼려고, 구독이 없으면 스냅샷만 준비하고 곧바로 끝냅니다.
 
 import { getNotices, getStatus } from "./api.js";
-import { editWebhookMessage, executeWebhook } from "./discord.js";
+import { mentionPayload } from "./broadcast.js";
+import { API_BASE, editWebhookMessage, executeWebhook } from "./discord.js";
 import { liveAlertEmbed, noticeAlertEmbed } from "./embeds.js";
 import { noticeTimeLabel } from "./noticeTime.js";
 import {
@@ -113,6 +114,37 @@ export async function ensureSnapshot(env, { fetchImpl = fetch, now = Date.now() 
   return true;
 }
 
+/** 구독의 멘션 설정을 발송 payload 에 얹습니다. 설정이 없으면 그대로(임베드만). */
+export function withMention(payload, subscription, ownerId = "") {
+  const mentionType = subscription && subscription.mentionType ? subscription.mentionType : "none";
+  if (mentionType === "none") return payload;
+  const mention = mentionPayload({ ...subscription, mentionType }, ownerId);
+  return mention ? { ...payload, ...mention } : payload;
+}
+
+/** 서버장 id — `/공지 설정` 때 저장해 두고, 없으면 봇 토큰으로 한 번 조회합니다. */
+async function guildOwnerId({ guildId, env, fetchImpl, cache }) {
+  if (!guildId) return "";
+  if (cache.has(guildId)) return cache.get(guildId);
+  let ownerId = "";
+  const token = String((env && env.DISCORD_BOT_TOKEN) || "").trim();
+  if (token) {
+    try {
+      const response = await fetchImpl(`${API_BASE}/guilds/${guildId}`, {
+        headers: { authorization: `Bot ${token}` },
+      });
+      if (response && response.ok) {
+        const body = await response.json();
+        if (body && body.owner_id) ownerId = String(body.owner_id);
+      }
+    } catch {
+      ownerId = "";
+    }
+  }
+  cache.set(guildId, ownerId);
+  return ownerId;
+}
+
 async function defaultDeliver({ subscription, payload, fetchImpl, wait = false }) {
   return executeWebhook({
     webhookId: subscription.webhookId,
@@ -195,6 +227,7 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
 
   const result = { notices: 0, lives: 0, failed: 0, removed: 0, patched: 0 };
   const dead = new Set();
+  const ownerCache = new Map();
 
   // 회원 전용 공지가 나갈 때 시각을 못 읽었으면, StelLight 일정이 늦게라도 올라오는지 지켜봅니다.
   // (이미 보낸 웹훅 메시지 제목을 PATCH 로 채워 넣습니다. 대기 글이 없으면 읽기 한 번, 쓰기는 없음)
@@ -218,6 +251,7 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
         continue;
       }
       const payload = { embeds: [noticeAlertEmbed(updated)] };
+      // 제목만 채우는 PATCH — content·allowed_mentions 를 보내지 않아 이미 울린 핑은 그대로 둡니다.
       const stillWaiting = [];
       for (const delivery of entry.deliveries) {
         let response = null;
@@ -244,9 +278,17 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
   const deliverTo = async (subscription, payload, options = {}) => {
     const id = `${subscription.guildId}:${subscription.channelId}`;
     if (dead.has(id)) return null;
+    // 구독에 멘션이 걸려 있으면 본문 content + allowed_mentions 를 함께 보냅니다.
+    const sendable = withMention(
+      payload,
+      subscription,
+      subscription.mentionType === "owner" && !subscription.mentionOwnerId
+        ? await guildOwnerId({ guildId: String(subscription.guildId || ""), env, fetchImpl, cache: ownerCache })
+        : ""
+    );
     let response;
     try {
-      response = await deliver({ subscription, payload, fetchImpl, ...options });
+      response = await deliver({ subscription, payload: sendable, fetchImpl, ...options });
     } catch {
       result.failed += 1;
       return null;

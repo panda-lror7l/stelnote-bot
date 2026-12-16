@@ -1,18 +1,19 @@
 // 슬래시 커맨드 정의와 처리.
 //   /상태 [멤버]                        생방송·방종·휴방·일정 공지
 //   /대시보드                          봇이 지금 잘 돌고 있는지 한 장으로
-//   /공지 설정 채널 [멤버] [중요만] [종류]  이 채널로 새 카페 글·방송 시작 알림
+//   /공지 설정 채널 [멤버] [중요만] [종류] [멘션] [역할]  이 채널로 새 카페 글·방송 시작 알림
 //   /공지 보기 [멤버] [중요만]          최신 공지 바로 보기
 //   /공지 해제 채널                    알림 끄기
 //   /공지 목록                         이 서버에 걸린 알림
 //   /제보 [내용] [유형]                 버그·건의·문의를 운영자에게
+//   /봇 공지받기 [수신] [채널] [멘션] [역할]  봇 공지 수신 여부와 ping 대상을 정함
 
 import { DISCLAIMER, MEMBERS, NOTICE_MEMBERS, WEBHOOK_NAME, findMember, memberName } from "./config.js";
-import { createChannelWebhook, deferred, deleteWebhook, listChannelWebhooks, readCommand, reply } from "./discord.js";
+import { API_BASE, createChannelWebhook, deferred, deleteWebhook, listChannelWebhooks, readCommand, reply } from "./discord.js";
 import { getNotices, getStatus } from "./api.js";
 import {
   ALERT_TYPES,
-  deleteBroadcastChannel,
+  MENTION_TYPES,
   deleteSubscription,
   getBroadcastChannel,
   getSubscription,
@@ -23,7 +24,7 @@ import {
 } from "./store.js";
 import {
   ALERT_TYPE_CHOICES,
-  broadcastChannelRemovedEmbed,
+  broadcastChannelDisabledEmbed,
   broadcastChannelSetEmbed,
   errorEmbed,
   listEmbed,
@@ -42,6 +43,21 @@ const TEXT_CHANNEL_TYPES = [0, 5];
 const CHANNEL_TYPE_NAME = { 0: "텍스트", 5: "공지", 2: "음성", 4: "카테고리", 13: "스테이지", 15: "포럼" };
 
 const memberChoices = (list) => list.map((member) => ({ name: member.name, value: member.id }));
+
+/** `/봇 공지받기` 의 `수신` 선택지. */
+export const RECEIVE_CHOICES = [
+  { name: "받기", value: "on" },
+  { name: "받지 않기", value: "off" },
+];
+
+/** `/봇 공지받기` 의 `멘션` 선택지 — 공지와 함께 ping 할 대상. */
+export const MENTION_CHOICES = [
+  { name: "멘션 없음", value: "none" },
+  { name: "@everyone", value: "everyone" },
+  { name: "@here", value: "here" },
+  { name: "서버장", value: "owner" },
+  { name: "원하는 역할", value: "role" },
+];
 
 export const COMMANDS = [
   {
@@ -103,6 +119,19 @@ export const COMMANDS = [
             required: false,
             choices: ALERT_TYPE_CHOICES,
           },
+          {
+            type: 3,
+            name: "멘션",
+            description: "알림과 함께 ping 할 대상 (비우면 기존 설정 유지 / 처음엔 없음)",
+            required: false,
+            choices: MENTION_CHOICES,
+          },
+          {
+            type: 8,
+            name: "역할",
+            description: "`멘션: 원하는 역할` 일 때 ping 할 역할",
+            required: false,
+          },
         ],
       },
       {
@@ -148,7 +177,7 @@ export const COMMANDS = [
   },
   {
     name: "봇",
-    description: "봇 업데이트·운영 공지를 받을 채널을 정해요",
+    description: "봇 업데이트·운영 공지를 받을지, 누구를 ping 할지 정해요",
     type: 1,
     dm_permission: false,
     default_member_permissions: "32",
@@ -156,21 +185,36 @@ export const COMMANDS = [
       {
         type: 1,
         name: "공지받기",
-        description: "봇 업데이트·운영 공지를 받을 채널을 지정해요",
+        description: "봇 공지 수신을 켜거나 끄고 ping 대상을 정해요",
         options: [
+          {
+            type: 3,
+            name: "수신",
+            description: "이 서버가 봇 공지를 받을지",
+            required: true,
+            choices: RECEIVE_CHOICES,
+          },
           {
             type: 7,
             name: "채널",
-            description: "공지를 받을 채널 (텍스트·공지 채널)",
-            required: true,
+            description: "공지를 받을 채널 (비우면 지금 이 채널 · 텍스트/공지 채널)",
+            required: false,
             channel_types: [0, 5],
           },
+          {
+            type: 3,
+            name: "멘션",
+            description: "공지와 함께 ping 할 대상 (비우면 기존 설정 유지)",
+            required: false,
+            choices: MENTION_CHOICES,
+          },
+          {
+            type: 8,
+            name: "역할",
+            description: "`멘션: 원하는 역할` 일 때 ping 할 역할",
+            required: false,
+          },
         ],
-      },
-      {
-        type: 1,
-        name: "공지끄기",
-        description: "이 서버의 봇 공지 수신을 멈춰요",
       },
     ],
   },
@@ -259,6 +303,8 @@ function setupNotice({ env, kv, fetchImpl, now, guildId, options, resolved }) {
   const memberId = options["멤버"] ? String(options["멤버"]) : null;
   const importantOnly = Boolean(options["중요만"]);
   const typeOption = options["종류"] === undefined ? null : String(options["종류"]);
+  const mentionOption = options["멘션"] === undefined || options["멘션"] === null ? "" : String(options["멘션"]);
+  const roleOption = options["역할"] ? String(options["역할"]) : "";
 
   if (!guildId) {
     return { response: reply({ content: "서버 안에서만 쓸 수 있어요.", ephemeral: true }) };
@@ -271,6 +317,9 @@ function setupNotice({ env, kv, fetchImpl, now, guildId, options, resolved }) {
   }
   if (typeOption !== null && !ALERT_TYPES.includes(typeOption)) {
     return { response: reply({ content: "모르는 알림 종류예요.", ephemeral: true }) };
+  }
+  if (mentionOption && !MENTION_TYPES.includes(mentionOption)) {
+    return { response: reply({ content: "모르는 멘션 설정이에요.", ephemeral: true }) };
   }
 
   const channel = resolved && resolved.channels ? resolved.channels[channelId] : null;
@@ -289,6 +338,16 @@ function setupNotice({ env, kv, fetchImpl, now, guildId, options, resolved }) {
     work: async () => {
       try {
         const previous = await getSubscription(kv, guildId, channelId);
+
+        // 멘션: 비우면 기존 설정 유지(처음엔 없음), 역할만 골랐으면 역할 멘션으로 봅니다.
+        const previousMentionType = previous && MENTION_TYPES.includes(previous.mentionType) ? previous.mentionType : "none";
+        const mentionType = mentionOption || (roleOption ? "role" : previous ? previousMentionType : "none");
+        const mentionRoleId = mentionType === "role" ? roleOption || (previous && previous.mentionRoleId) || "" : "";
+        if (mentionType === "role" && !mentionRoleId) {
+          return { embeds: [errorEmbed("`멘션: 원하는 역할` 을 고르면 ping 할 `역할` 도 함께 골라 주세요.")] };
+        }
+        const mentionOwnerId = mentionType === "owner" ? await fetchGuildOwnerId({ guildId, env, fetchImpl }) : "";
+
         if (previous && previous.webhookId && previous.webhookToken) {
           await deleteWebhook({
             webhookId: previous.webhookId,
@@ -341,6 +400,9 @@ function setupNotice({ env, kv, fetchImpl, now, guildId, options, resolved }) {
           memberId,
           importantOnly,
           types,
+          mentionType,
+          mentionRoleId,
+          mentionOwnerId,
           createdAt: new Date(now).toISOString(),
         });
 
@@ -352,6 +414,9 @@ function setupNotice({ env, kv, fetchImpl, now, guildId, options, resolved }) {
             channelId,
             webhookId: webhook.id,
             webhookToken: webhook.token,
+            mentionType: designated.mentionType,
+            mentionRoleId: designated.mentionRoleId,
+            mentionOwnerId: designated.mentionOwnerId,
             updatedAt: new Date(now).toISOString(),
           });
         }
@@ -382,7 +447,31 @@ export function canManageGuild(interaction) {
   }
 }
 
-/** `/봇 공지받기` · `/봇 공지끄기` — 서버 관리자만. */
+/** `수신` 값을 on/off 로 다듬습니다. 예전 정의(채널만)로 들어온 요청은 호출 쪽에서 '받기'로 봅니다. */
+export function normalizeReceive(value) {
+  const text = String(value == null ? "" : value).trim().toLowerCase();
+  if (text === "on" || text === "receive" || text === "받기" || text === "켜기") return "on";
+  if (text === "off" || text === "받지 않기" || text === "받지않기" || text === "안 받기" || text === "안받기" || text === "끄기") return "off";
+  return "";
+}
+
+/** 서버장 id 를 읽습니다. 못 읽으면 "" — 발송할 때 봇 토큰으로 다시 시도합니다. */
+async function fetchGuildOwnerId({ guildId, env, fetchImpl }) {
+  const token = String((env && env.DISCORD_BOT_TOKEN) || "").trim();
+  if (!guildId || !token) return "";
+  try {
+    const response = await fetchImpl(`${API_BASE}/guilds/${guildId}`, {
+      headers: { authorization: `Bot ${token}` },
+    });
+    if (!response || !response.ok) return "";
+    const body = await response.json();
+    return body && body.owner_id ? String(body.owner_id) : "";
+  } catch {
+    return "";
+  }
+}
+
+/** `/봇 공지받기` — 서버 관리자만. 받기/받지 않기와 ping 대상을 함께 정합니다. */
 export function botNoticeCommand({ env, interaction, fetchImpl = fetch, now = Date.now(), guildId, sub, options = {}, resolved = {} }) {
   if (!guildId) {
     return { response: reply({ content: "서버 안에서만 쓸 수 있어요.", ephemeral: true }) };
@@ -399,19 +488,36 @@ export function botNoticeCommand({ env, interaction, fetchImpl = fetch, now = Da
   if (!kv) {
     return { response: reply({ content: "저장소가 연결되지 않았어요.", ephemeral: true }) };
   }
-  if (sub === "공지받기") return setupBroadcastChannel({ env, kv, fetchImpl, now, guildId, options, resolved });
-  if (sub === "공지끄기") return removeBroadcastChannel({ kv, fetchImpl, guildId });
+  if (sub === "공지받기") {
+    return broadcastReceiveCommand({ env, kv, interaction, fetchImpl, now, guildId, options, resolved });
+  }
   return {
-    response: reply({ content: "`/봇 공지받기` 또는 `/봇 공지끄기` 중에서 골라 주세요.", ephemeral: true }),
+    response: reply({ content: "`/봇 공지받기` 로 공지 수신을 정할 수 있어요.", ephemeral: true }),
   };
 }
 
-function setupBroadcastChannel({ env, kv, fetchImpl, now, guildId, options, resolved }) {
-  const channelId = options["채널"] ? String(options["채널"]) : "";
+function broadcastReceiveCommand({ env, kv, interaction, fetchImpl, now, guildId, options, resolved }) {
+  const givenChannelId = options["채널"] ? String(options["채널"]) : "";
+  const receive = normalizeReceive(options["수신"]);
+  // 예전 커맨드 정의(수신 없이 채널만)가 캐시에 남아 있어도 '받기'로 처리합니다.
+  const mode = receive || (options["수신"] === undefined && givenChannelId ? "on" : "");
+  if (!mode) {
+    return { response: reply({ content: "`수신` 은 **받기** 또는 **받지 않기** 중에서 골라 주세요.", ephemeral: true }) };
+  }
+  if (mode === "off") return disableBroadcastChannel({ kv, fetchImpl, now, guildId });
+  return setupBroadcastChannel({ env, kv, interaction, fetchImpl, now, guildId, options, resolved });
+}
+
+function setupBroadcastChannel({ env, kv, interaction, fetchImpl, now, guildId, options, resolved }) {
+  const givenChannelId = options["채널"] ? String(options["채널"]) : "";
+  // 채널을 비우면 명령을 실행한 채널로 공지를 받습니다.
+  const channelId = givenChannelId || (interaction && interaction.channel_id ? String(interaction.channel_id) : "");
   if (!channelId) {
     return { response: reply({ content: "공지를 받을 채널을 골라 주세요.", ephemeral: true }) };
   }
-  const channel = resolved && resolved.channels ? resolved.channels[channelId] : null;
+  const channel =
+    (resolved && resolved.channels ? resolved.channels[channelId] : null) ||
+    (interaction && interaction.channel && String(interaction.channel_id || "") === channelId ? interaction.channel : null);
   if (channel && !TEXT_CHANNEL_TYPES.includes(channel.type)) {
     const typeName = CHANNEL_TYPE_NAME[channel.type] || "이";
     return {
@@ -422,12 +528,26 @@ function setupBroadcastChannel({ env, kv, fetchImpl, now, guildId, options, reso
     };
   }
 
+  const mentionOption = options["멘션"] === undefined || options["멘션"] === null ? "" : String(options["멘션"]);
+  const roleOption = options["역할"] ? String(options["역할"]) : "";
+  if (mentionOption && !MENTION_TYPES.includes(mentionOption)) {
+    return { response: reply({ content: "모르는 멘션 설정이에요.", ephemeral: true }) };
+  }
+
   return {
     response: deferred({ ephemeral: true }),
     work: async () => {
       try {
         const previous = await getBroadcastChannel(kv, guildId);
         const botToken = env.DISCORD_BOT_TOKEN;
+
+        // 멘션: 비우면 기존 설정 유지(처음이면 없음), 역할만 골랐으면 역할 멘션으로 봅니다.
+        const mentionType = mentionOption || (roleOption ? "role" : previous ? previous.mentionType : "none");
+        const mentionRoleId = roleOption || (mentionType === "role" && previous ? previous.mentionRoleId : "");
+        if (mentionType === "role" && !mentionRoleId) {
+          return { embeds: [errorEmbed("`멘션: 원하는 역할` 을 고르면 ping 할 `역할` 도 함께 골라 주세요.")] };
+        }
+        const mentionOwnerId = mentionType === "owner" ? await fetchGuildOwnerId({ guildId, env, fetchImpl }) : "";
 
         // 이 채널에 이미 있는 '스텔노트 알림' 웹훅을 먼저 찾아본다(있으면 새로 만들지 않는다).
         let webhook = null;
@@ -474,6 +594,9 @@ function setupBroadcastChannel({ env, kv, fetchImpl, now, guildId, options, reso
           channelId,
           webhookId: webhook.id,
           webhookToken: webhook.token,
+          mentionType,
+          mentionRoleId,
+          mentionOwnerId,
           updatedAt: new Date(now).toISOString(),
         });
 
@@ -497,6 +620,9 @@ function setupBroadcastChannel({ env, kv, fetchImpl, now, guildId, options, reso
               channelId: saved.channelId,
               reused: webhook.reused,
               previousChannelId: moved ? previous.channelId : "",
+              mentionType: saved.mentionType,
+              mentionRoleId: saved.mentionRoleId,
+              mentionOwnerId: saved.mentionOwnerId,
             }),
           ],
         };
@@ -507,28 +633,40 @@ function setupBroadcastChannel({ env, kv, fetchImpl, now, guildId, options, reso
   };
 }
 
-function removeBroadcastChannel({ kv, fetchImpl, guildId }) {
+/** `/봇 공지받기 수신:받지 않기` — 구독 채널이 있어도 이 서버로는 공지를 보내지 않습니다. */
+function disableBroadcastChannel({ kv, fetchImpl, now, guildId }) {
   return {
     response: deferred({ ephemeral: true }),
     work: async () => {
       try {
         const previous = await getBroadcastChannel(kv, guildId);
-        if (!previous) {
-          return { embeds: [errorEmbed("이 서버에는 아직 `/봇 공지받기` 로 정한 공지 채널이 없어요.")] };
-        }
-        const subs = await listGuildSubscriptions(kv, guildId).catch(() => []);
-        const sharedWithSub = subs.some((row) => String(row.webhookId) === previous.webhookId);
-        await deleteBroadcastChannel(kv, guildId);
-        if (!sharedWithSub && previous.webhookId && previous.webhookToken) {
-          try {
-            await deleteWebhook({ webhookId: previous.webhookId, webhookToken: previous.webhookToken, fetchImpl });
-          } catch {
-            // 웹훅 정리가 실패해도 설정은 꺼 둔 상태.
+        await saveBroadcastChannel(kv, {
+          guildId,
+          enabled: false,
+          updatedAt: new Date(now).toISOString(),
+        });
+        // 공지 전용 웹훅이 구독 웹훅과 따로였다면 그 웹훅은 정리합니다.
+        if (previous && previous.webhookId && previous.webhookToken) {
+          const subs = await listGuildSubscriptions(kv, guildId).catch(() => []);
+          const sharedWithSub = subs.some((row) => String(row.webhookId) === previous.webhookId);
+          if (!sharedWithSub) {
+            try {
+              await deleteWebhook({ webhookId: previous.webhookId, webhookToken: previous.webhookToken, fetchImpl });
+            } catch {
+              // 웹훅 정리가 실패해도 수신을 끈 상태는 그대로 둡니다.
+            }
           }
         }
-        return { embeds: [broadcastChannelRemovedEmbed(previous.channelId)] };
+        return {
+          embeds: [
+            broadcastChannelDisabledEmbed({
+              channelId: previous ? previous.channelId : "",
+              hadChannel: Boolean(previous),
+            }),
+          ],
+        };
       } catch {
-        return { embeds: [errorEmbed("공지 수신 설정을 끄지 못했어요. 잠시 뒤 다시 시도해 주세요.")] };
+        return { embeds: [errorEmbed("공지 수신 설정을 바꾸지 못했어요. 잠시 뒤 다시 시도해 주세요.")] };
       }
     },
   };

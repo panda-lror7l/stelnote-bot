@@ -81,8 +81,13 @@ export async function saveSubscription(kv, subscription) {
     memberId: subscription.memberId ? String(subscription.memberId) : null,
     importantOnly: Boolean(subscription.importantOnly),
     types: normalizeTypes(subscription.types),
+    mentionType: normalizeMentionType(subscription.mentionType),
+    mentionRoleId: "",
+    mentionOwnerId: "",
     createdAt: subscription.createdAt || new Date().toISOString(),
   };
+  if (record.mentionType === "role" && subscription.mentionRoleId) record.mentionRoleId = String(subscription.mentionRoleId);
+  if (record.mentionType === "owner" && subscription.mentionOwnerId) record.mentionOwnerId = String(subscription.mentionOwnerId);
   await kv.put(subscriptionKey(record.guildId, record.channelId), JSON.stringify(record));
   const current = await readSubscriptionIndex(kv);
   const next = current.filter((row) => !sameSlot(row, record.guildId, record.channelId));
@@ -124,38 +129,78 @@ export async function countSubscriptions(kv) {
   return (await readSubscriptionIndex(kv)).length;
 }
 
-// `/봇 공지받기` 로 정한 서버별 공지 전용 채널(웹훅) — 개인 봇의 `/모든서버공지` 가 최우선으로 보냅니다.
+// `/봇 공지받기` 로 정한 서버별 봇 공지 수신 상태 — 개인 봇의 `/모든서버공지` 가 이걸 보고 보낼지 정합니다.
+//   { enabled: true,  guildId, channelId, webhookId, webhookToken, mentionType, mentionRoleId, mentionOwnerId, updatedAt }
+//   { enabled: false, guildId, updatedAt }   ← '받지 않기'. 구독 채널이 걸려 있어도 이 서버로는 공지를 보내지 않습니다.
+// 한 번도 정하지 않은 서버는 키가 없고, 그때는 예전처럼 구독 대표 채널로 보냅니다.
 const BROADCAST_CHANNEL_PREFIX = "broadcast_channel:";
+
+// 웹훅으로 공지를 보낼 때 함께 ping 할 대상.
+export const MENTION_TYPES = ["none", "everyone", "here", "owner", "role"];
+
+export function normalizeMentionType(value) {
+  return MENTION_TYPES.includes(value) ? value : "none";
+}
 
 export function broadcastChannelKey(guildId) {
   return `${BROADCAST_CHANNEL_PREFIX}${guildId}`;
 }
 
-/** 서버에 정해 둔 공지 전용 채널. 없거나 깨졌으면 null. */
-export async function getBroadcastChannel(kv, guildId) {
-  const raw = await kv.get(broadcastChannelKey(guildId), "json");
+/** KV 에 저장된 한 줄을 상태 모양으로 다듬습니다. enabled 가 없던 예전 기록은 '받기'로 봅니다. */
+function broadcastRow(raw, fallbackGuildId = "") {
   if (!raw || typeof raw !== "object") return null;
+  const guildId = String(raw.guildId || fallbackGuildId || "");
+  if (!guildId) return null;
+  const updatedAt = String(raw.updatedAt || raw.createdAt || "");
+  if (raw.enabled === false) {
+    return { guildId, enabled: false, channelId: "", webhookId: "", webhookToken: "", mentionType: "none", mentionRoleId: "", mentionOwnerId: "", updatedAt };
+  }
   const channelId = String(raw.channelId || "");
   const webhookId = String(raw.webhookId || "");
   const webhookToken = String(raw.webhookToken || "");
   if (!channelId || !webhookId || !webhookToken) return null;
   return {
-    guildId: String(raw.guildId || guildId),
+    guildId,
+    enabled: true,
     channelId,
     webhookId,
     webhookToken,
-    updatedAt: String(raw.updatedAt || raw.createdAt || ""),
+    mentionType: normalizeMentionType(raw.mentionType),
+    mentionRoleId: String(raw.mentionRoleId || ""),
+    mentionOwnerId: String(raw.mentionOwnerId || ""),
+    updatedAt,
   };
 }
 
+/** 서버의 공지 수신 상태. `/봇 공지받기` 를 아직 한 번도 안 썼으면 null. */
+export async function getBroadcastState(kv, guildId) {
+  return broadcastRow(await kv.get(broadcastChannelKey(guildId), "json"), guildId);
+}
+
+/** 서버에 정해 둔 공지 전용 채널. 없거나 '받지 않기'면 null. */
+export async function getBroadcastChannel(kv, guildId) {
+  const state = await getBroadcastState(kv, guildId);
+  return state && state.enabled ? state : null;
+}
+
+/** '받기'면 채널·웹훅·멘션 설정을, '받지 않기'면 서버 id 만 남겨 저장합니다. */
 export async function saveBroadcastChannel(kv, record) {
   const row = {
     guildId: String(record.guildId),
-    channelId: String(record.channelId),
-    webhookId: String(record.webhookId),
-    webhookToken: String(record.webhookToken),
+    enabled: record.enabled !== false,
     updatedAt: record.updatedAt || new Date().toISOString(),
   };
+  if (row.enabled) {
+    row.channelId = String(record.channelId || "");
+    row.webhookId = String(record.webhookId || "");
+    row.webhookToken = String(record.webhookToken || "");
+    if (!row.channelId || !row.webhookId || !row.webhookToken) {
+      throw new Error("broadcast_channel_requires_webhook");
+    }
+    row.mentionType = normalizeMentionType(record.mentionType);
+    row.mentionRoleId = row.mentionType === "role" ? String(record.mentionRoleId || "") : "";
+    row.mentionOwnerId = row.mentionType === "owner" ? String(record.mentionOwnerId || "") : "";
+  }
   await kv.put(broadcastChannelKey(row.guildId), JSON.stringify(row));
   return row;
 }
@@ -167,22 +212,20 @@ export async function deleteBroadcastChannel(kv, guildId) {
   return Boolean(existing);
 }
 
-/** 모든 서버의 공지 전용 채널 — `/모든서버공지` 가 서버별 대표 채널을 고를 때 읽습니다. */
-export async function listBroadcastChannels(kv) {
+/** 모든 서버의 공지 수신 상태(받기·받지 않기 모두) — `/모든서버공지` 가 보낼 곳과 뺄 곳을 가릅니다. */
+export async function listBroadcastStates(kv) {
   const rows = [];
   for (const key of await listByPrefix(kv, BROADCAST_CHANNEL_PREFIX)) {
-    const value = await kv.get(key, "json");
-    if (!value || typeof value !== "object") continue;
-    if (!value.guildId || !value.channelId || !value.webhookId || !value.webhookToken) continue;
-    rows.push({
-      guildId: String(value.guildId),
-      channelId: String(value.channelId),
-      webhookId: String(value.webhookId),
-      webhookToken: String(value.webhookToken),
-      updatedAt: String(value.updatedAt || value.createdAt || ""),
-    });
+    const fallbackGuildId = key.slice(BROADCAST_CHANNEL_PREFIX.length);
+    const row = broadcastRow(await kv.get(key, "json"), fallbackGuildId);
+    if (row) rows.push(row);
   }
   return rows;
+}
+
+/** 모든 서버의 공지 전용 채널(받기 상태만) — 구독 대표 채널보다 우선합니다. */
+export async function listBroadcastChannels(kv) {
+  return (await listBroadcastStates(kv)).filter((row) => row.enabled);
 }
 
 export async function readSnapshot(kv, key) {

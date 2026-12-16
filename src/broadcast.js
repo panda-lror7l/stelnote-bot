@@ -6,12 +6,15 @@
 // KV 의 subs:all 색인에 등록된 구독 채널(웹훅)로 같은 임베드를 순서대로 쏩니다.
 // 한 서버(길드)에 알림 채널이 여러 개 걸려 있어도(멤버별 알림 채널 등) 공지는
 // 서버당 대표 1개 채널에만 보냅니다 — 그 서버에서 가장 먼저 알림을 건 채널.
+// `/봇 공지받기` 로 '받지 않기'를 고른 서버는 구독 채널이 있어도 아예 빼고,
+// '받기'를 고른 서버는 그 채널로 보내면서 `멘션` 설정대로 @everyone·@here·서버장·역할을 함께 ping 합니다.
+// 아직 `/봇 공지받기` 를 안 쓴 서버는 기본으로 서버장을 ping 합니다(공지를 놓치지 않게).
 // 한 채널이 실패해도 나머지는 그대로 보내고, 실패 건수만 세어 돌려줍니다.
 
 import { LOGO_URL, WEBHOOK_NAME } from "./config.js";
 import { broadcastEmbed } from "./embeds.js";
-import { executeWebhook } from "./discord.js";
-import { listAllSubscriptions, listBroadcastChannels } from "./store.js";
+import { API_BASE, executeWebhook } from "./discord.js";
+import { listAllSubscriptions, listBroadcastStates } from "./store.js";
 
 export const BROADCAST_PATH = "/api/broadcast";
 export const DEFAULT_TITLE = "📢 스텔노트 알림 봇 안내";
@@ -88,16 +91,29 @@ function isEarlierTarget(candidate, current) {
   return compareChannelId(candidate.channelId, current.channelId) < 0;
 }
 
+/** Set·Map·배열·객체 어느 쪽으로 넘겨도 서버 id 집합으로 바꿉니다(테스트·호출 편의). */
+function guildSet(value) {
+  if (!value) return new Set();
+  if (value instanceof Set) return new Set([...value].map(String));
+  if (value instanceof Map) return new Set([...value.keys()].map(String));
+  if (Array.isArray(value)) return new Set(value.map(String));
+  if (typeof value === "object") return new Set(Object.keys(value).filter((key) => value[key]).map(String));
+  return new Set();
+}
+
 /**
  * 서버(guildId)마다 공지를 받을 대표 채널을 하나만 고릅니다.
+ *  · `/봇 공지받기` 로 '받지 않기'를 고른 서버는 구독 채널이 있어도 통째로 빠집니다.
  *  · `/봇 공지받기` 로 공지 전용 채널을 정해 둔 서버는 그 채널이 최우선입니다.
  *  · 정하지 않은 서버는 가장 먼저 알림을 걸어 둔 채널(createdAt 오름차순, 같거나 없으면 channelId 순)을 남깁니다.
  *  · guildId 가 없는 대상(웹훅 DM 등)은 합치지 않고 그대로 둡니다.
  * @param {Array} targets 구독 채널(웹훅) 목록
- * @param {Object|Map} designated `guildId` → 공지 전용 채널({ guildId, channelId, webhookId, webhookToken })
+ * @param {Object|Map} designated `guildId` → 공지 전용 채널({ guildId, channelId, webhookId, webhookToken, mentionType, ... })
+ * @param {Set|Array|Object|Map} muted 공지를 받지 않기로 한 `guildId` 집합
  */
-export function onePerGuild(targets, designated = {}) {
+export function onePerGuild(targets, designated = {}, muted = new Set()) {
   const preferred = designated instanceof Map ? Object.fromEntries(designated) : designated && typeof designated === "object" ? designated : {};
+  const mutedGuilds = guildSet(muted);
   const picked = new Map();
   const loose = [];
   for (const target of Array.isArray(targets) ? targets : []) {
@@ -105,21 +121,76 @@ export function onePerGuild(targets, designated = {}) {
       loose.push(target);
       continue;
     }
+    if (mutedGuilds.has(String(target.guildId))) continue; // '받지 않기' — 구독 채널이 있어도 보내지 않습니다.
     if (preferred[target.guildId]) continue; // 공지 전용 채널이 있으면 구독 채널은 건너뜁니다.
     const current = picked.get(target.guildId);
     if (!current || isEarlierTarget(target, current)) picked.set(target.guildId, target);
   }
   for (const [guildId, row] of Object.entries(preferred)) {
     if (!guildId || !row || !row.channelId || !row.webhookId || !row.webhookToken) continue;
+    if (mutedGuilds.has(String(guildId))) continue;
     picked.set(guildId, {
       guildId: String(guildId),
       channelId: String(row.channelId),
       webhookId: String(row.webhookId),
       webhookToken: String(row.webhookToken),
+      mentionType: row.mentionType || "none",
+      mentionRoleId: row.mentionRoleId || "",
+      mentionOwnerId: row.mentionOwnerId || "",
       createdAt: String(row.createdAt || row.updatedAt || ""),
     });
   }
   return [...picked.values(), ...loose];
+}
+
+/**
+ * 웹훅 본문에 함께 넣을 멘션. `allowed_mentions` 를 꼭 적어야 @everyone·@here·역할 ping 이 실제로 갑니다.
+ * @returns {{content: string, allowed_mentions: Object}|null} 멘션을 안 쓰면 null(임베드만).
+ */
+export function mentionPayload({ mentionType, mentionRoleId, mentionOwnerId } = {}, ownerId = "") {
+  if (mentionType === "everyone") return { content: "@everyone", allowed_mentions: { parse: ["everyone"] } };
+  if (mentionType === "here") return { content: "@here", allowed_mentions: { parse: ["everyone"] } };
+  if (mentionType === "role" && mentionRoleId) {
+    return { content: `<@&${mentionRoleId}>`, allowed_mentions: { roles: [mentionRoleId] } };
+  }
+  if (mentionType === "owner") {
+    const id = String(ownerId || mentionOwnerId || "");
+    if (id) return { content: `<@${id}>`, allowed_mentions: { users: [id] } };
+  }
+  return null;
+}
+
+/**
+ * 이 서버에 실제로 적용할 멘션 종류.
+ *  · `/봇 공지받기` 로 정한 서버는 고른 값(`none` 포함) 그대로 따릅니다.
+ *  · 한 번도 정하지 않은 서버는 기본 `서버장` — 공지를 놓치지 않게 서버장에게 먼저 알립니다.
+ */
+export function effectiveMentionType(target) {
+  if (!target || target.mentionType === undefined || target.mentionType === null) return "owner";
+  return target.mentionType;
+}
+
+/** 서버장 id — `/봇 공지받기` 때 저장해 두고, 없으면 봇 토큰으로 한 번 조회합니다. */
+async function guildOwnerId({ guildId, env, fetchImpl, cache }) {
+  if (!guildId) return "";
+  if (cache.has(guildId)) return cache.get(guildId);
+  let ownerId = "";
+  const token = String((env && env.DISCORD_BOT_TOKEN) || "").trim();
+  if (token) {
+    try {
+      const response = await fetchImpl(`${API_BASE}/guilds/${guildId}`, {
+        headers: { authorization: `Bot ${token}` },
+      });
+      if (response && response.ok) {
+        const body = await response.json();
+        if (body && body.owner_id) ownerId = String(body.owner_id);
+      }
+    } catch {
+      ownerId = "";
+    }
+  }
+  cache.set(guildId, ownerId);
+  return ownerId;
 }
 
 export function broadcastPayload({ title, content, authorName, color, now = Date.now() }) {
@@ -182,15 +253,18 @@ export async function handleBroadcast({
   }
 
   const subscribed = uniqueTargets(subscriptions);
-  // 서버별 `/봇 공지받기` 공지 전용 채널(있으면 구독 채널보다 우선).
+  // 서버별 `/봇 공지받기` 상태 — '받기'는 전용 채널/멘션, '받지 않기'는 발송 제외.
   let designated = {};
+  let muted = new Set();
   try {
-    const rows = await listBroadcastChannels(kv);
-    designated = Object.fromEntries(rows.map((row) => [row.guildId, row]));
+    const rows = await listBroadcastStates(kv);
+    designated = Object.fromEntries(rows.filter((row) => row.enabled).map((row) => [row.guildId, row]));
+    muted = new Set(rows.filter((row) => !row.enabled).map((row) => row.guildId));
   } catch {
     designated = {};
+    muted = new Set();
   }
-  const targets = onePerGuild(subscribed, designated);
+  const targets = onePerGuild(subscribed, designated, muted);
   const channels = subscribed.length;
   const selected = new Set(targets.map((row) => `${row.guildId}:${row.webhookId}`));
   const skipped = subscribed.filter((row) => !selected.has(`${row.guildId}:${row.webhookId}`)).length;
@@ -209,20 +283,48 @@ export async function handleBroadcast({
     now,
   });
 
+  const mutedGuilds = [...muted];
+  const mentionCount = targets.reduce((acc, row) => {
+    const type = effectiveMentionType(row);
+    if (type !== "none") acc[type] = (acc[type] || 0) + 1;
+    return acc;
+  }, {});
+
   if (body.dryRun === true) {
-    return json({ ok: true, dryRun: true, total: targets.length, guilds, channels, skipped, perGuild, sent: 0, failed: 0 });
+    return json({
+      ok: true,
+      dryRun: true,
+      total: targets.length,
+      guilds,
+      channels,
+      skipped,
+      perGuild,
+      muted: mutedGuilds.length,
+      mutedGuilds,
+      mentions: mentionCount,
+      sent: 0,
+      failed: 0,
+    });
   }
 
   let sent = 0;
   let failed = 0;
   const failures = [];
+  const ownerCache = new Map();
   for (let i = 0; i < targets.length; i += 1) {
     const target = targets[i];
     try {
+      // '/봇 공지받기' 를 안 쓴 서버는 서버장에게, 쓴 서버는 고른 `멘션` 그대로 ping 합니다.
+      const mentionType = effectiveMentionType(target);
+      const ownerId =
+        mentionType === "owner" && !target.mentionOwnerId
+          ? await guildOwnerId({ guildId: target.guildId, env, fetchImpl, cache: ownerCache })
+          : "";
+      const mention = mentionPayload({ ...target, mentionType }, ownerId);
       const result = await executeWebhook({
         webhookId: target.webhookId,
         webhookToken: target.webhookToken,
-        payload,
+        payload: mention ? { ...payload, ...mention } : payload,
         fetchImpl,
       });
       if (result.ok) sent += 1;
@@ -245,6 +347,9 @@ export async function handleBroadcast({
     channels,
     skipped,
     perGuild,
+    muted: mutedGuilds.length,
+    mutedGuilds,
+    mentions: mentionCount,
     sent,
     failed,
     failures: failures.slice(0, 20),
