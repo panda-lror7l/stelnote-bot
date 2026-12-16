@@ -39,6 +39,18 @@ export function timeShort(value) {
   return `<t:${seconds}:t>`;
 }
 
+/** "12월 16일 오후 4:53" 같은 KST 시각. 알림 미리보기처럼 디스코드 시각 표기가 그대로 보이는 곳에 씁니다. */
+export function kstShort(value) {
+  const ms = typeof value === "number" ? value : Date.parse(String(value || ""));
+  if (!Number.isFinite(ms)) return "";
+  const kst = new Date(ms + 9 * 60 * 60 * 1000);
+  const hours = kst.getUTCHours();
+  const minutes = kst.getUTCMinutes();
+  const meridiem = hours < 12 ? "오전" : "오후";
+  const hour12 = hours % 12 === 0 ? 12 : hours % 12;
+  return `${kst.getUTCMonth() + 1}월 ${kst.getUTCDate()}일 ${meridiem} ${hour12}:${String(minutes).padStart(2, "0")}`;
+}
+
 /** 10315초를 "2시간 52분" 처럼. */
 export function durationText(seconds) {
   const total = Math.max(0, Math.floor(Number(seconds) || 0));

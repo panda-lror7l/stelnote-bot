@@ -10,7 +10,7 @@ import {
   memberColor,
   memberName,
 } from "./config.js";
-import { clampLines, durationText, elapsedText, numberText, timeAgo, timeFull, timeShort, toUnixSeconds, truncate } from "./format.js";
+import { clampLines, durationText, elapsedText, kstShort, numberText, timeAgo, timeFull, timeShort, toUnixSeconds, truncate } from "./format.js";
 import { normalizeTypes } from "./store.js";
 
 // /공지 설정 의 '종류' 선택지와 안내 문구
@@ -54,11 +54,12 @@ function tagsText(tags) {
   return list.length ? list.map((tag) => `\`${tag}\``).join(" ") : "";
 }
 
-/** 카페 글 작성 시각 — 디스코드가 보는 사람 기기 시간대로 그려 줍니다. */
+/** 카페 글 작성 시각 — KST 시각은 누구나 바로 읽게, 상대 시각은 디스코드가 그려 줍니다. */
 function noticeWhen(notice) {
   const seconds = toUnixSeconds(notice && notice.timestamp);
-  if (seconds === null) return null;
-  return { full: `<t:${seconds}:f>`, rel: `<t:${seconds}:R>` };
+  const kst = kstShort(notice && notice.timestamp);
+  if (!kst && seconds === null) return null;
+  return { kst, rel: seconds === null ? "" : `<t:${seconds}:R>` };
 }
 
 /** 본문 미리보기 한 줄. 없으면 카페에서 보도록 짧게 안내합니다. */
@@ -263,7 +264,7 @@ export function noticeAlertEmbed(notice) {
   };
   const lines = [];
   const when = noticeWhen(notice);
-  if (when) lines.push(`🕘 ${when.full} · ${when.rel}`);
+  if (when) lines.push(`🕘 ${when.kst} (KST)${when.rel ? ` · ${when.rel}` : ""}`);
   lines.push(previewLine(notice));
   const tags = tagsText(notice.tags);
   if (tags) lines.push(tags);
