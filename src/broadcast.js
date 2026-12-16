@@ -3,7 +3,9 @@
 //   헤더 x-broadcast-secret  =  시크릿 BROADCAST_SECRET 과 같아야 통과합니다.
 //   본문 { title?, content, authorName?, color?, dryRun? }
 //
-// KV 의 subs:all 색인에 등록된 모든 구독 채널(웹훅)로 같은 임베드를 순서대로 쏩니다.
+// KV 의 subs:all 색인에 등록된 구독 채널(웹훅)로 같은 임베드를 순서대로 쏩니다.
+// 한 서버(길드)에 알림 채널이 여러 개 걸려 있어도(멤버별 알림 채널 등) 공지는
+// 서버당 대표 1개 채널에만 보냅니다 — 그 서버에서 가장 먼저 알림을 건 채널.
 // 한 채널이 실패해도 나머지는 그대로 보내고, 실패 건수만 세어 돌려줍니다.
 
 import { LOGO_URL, WEBHOOK_NAME } from "./config.js";
@@ -60,9 +62,49 @@ export function uniqueTargets(subscriptions) {
       channelId: sub.channelId ? String(sub.channelId) : "",
       webhookId: String(sub.webhookId),
       webhookToken: String(sub.webhookToken),
+      createdAt: sub.createdAt ? String(sub.createdAt) : "",
     });
   }
   return rows;
+}
+
+/** 채널 id 를 숫자로 견줍니다(스노플레이크는 64비트라 BigInt 로). 숫자가 아니면 문자열 비교. */
+function compareChannelId(a, b) {
+  const left = String(a || "");
+  const right = String(b || "");
+  if (/^\d+$/.test(left) && /^\d+$/.test(right)) {
+    const x = BigInt(left);
+    const y = BigInt(right);
+    return x < y ? -1 : x > y ? 1 : 0;
+  }
+  return left.localeCompare(right);
+}
+
+/** 같은 서버의 두 채널 중 어느 쪽이 먼저 알림을 걸었는지(createdAt 오름차순, 같으면 channelId 순). */
+function isEarlierTarget(candidate, current) {
+  const ca = candidate.createdAt || "";
+  const cb = current.createdAt || "";
+  if (ca !== cb) return ca < cb;
+  return compareChannelId(candidate.channelId, current.channelId) < 0;
+}
+
+/**
+ * 서버(guildId)마다 공지를 받을 대표 채널을 하나만 고릅니다.
+ * 그 서버에서 가장 먼저 알림을 걸어 둔 채널(createdAt 오름차순, 같거나 없으면 channelId 순)을 남깁니다.
+ * guildId 가 없는 대상(웹훅 DM 등)은 합치지 않고 그대로 둡니다.
+ */
+export function onePerGuild(targets) {
+  const picked = new Map();
+  const loose = [];
+  for (const target of Array.isArray(targets) ? targets : []) {
+    if (!target.guildId) {
+      loose.push(target);
+      continue;
+    }
+    const current = picked.get(target.guildId);
+    if (!current || isEarlierTarget(target, current)) picked.set(target.guildId, target);
+  }
+  return [...picked.values(), ...loose];
 }
 
 export function broadcastPayload({ title, content, authorName, color, now = Date.now() }) {
@@ -124,7 +166,10 @@ export async function handleBroadcast({
     return json({ ok: false, error: "store_unavailable" }, 503);
   }
 
-  const targets = uniqueTargets(subscriptions);
+  const subscribed = uniqueTargets(subscriptions);
+  const targets = onePerGuild(subscribed);
+  const channels = subscribed.length;
+  const skipped = channels - targets.length;
   const guilds = new Set(targets.map((row) => row.guildId).filter(Boolean)).size;
   const payload = broadcastPayload({
     title: body.title,
@@ -135,7 +180,7 @@ export async function handleBroadcast({
   });
 
   if (body.dryRun === true) {
-    return json({ ok: true, dryRun: true, total: targets.length, guilds, sent: 0, failed: 0 });
+    return json({ ok: true, dryRun: true, total: targets.length, guilds, channels, skipped, sent: 0, failed: 0 });
   }
 
   let sent = 0;
@@ -167,6 +212,8 @@ export async function handleBroadcast({
     ok: true,
     total: targets.length,
     guilds,
+    channels,
+    skipped,
     sent,
     failed,
     failures: failures.slice(0, 20),
