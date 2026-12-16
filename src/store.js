@@ -159,13 +159,15 @@ function broadcastRow(raw, fallbackGuildId = "") {
   const webhookId = String(raw.webhookId || "");
   const webhookToken = String(raw.webhookToken || "");
   if (!channelId || !webhookId || !webhookToken) return null;
+  // `멘션` 옵션이 생기기 전에 정한 기록은 멘션 값을 비워 둔 채로 돌려줍니다 — 발송할 때 기본값(서버장)을 씁니다.
+  const hasMention = raw.mentionType !== undefined && raw.mentionType !== null;
   return {
     guildId,
     enabled: true,
     channelId,
     webhookId,
     webhookToken,
-    mentionType: normalizeMentionType(raw.mentionType),
+    mentionType: hasMention ? normalizeMentionType(raw.mentionType) : undefined,
     mentionRoleId: String(raw.mentionRoleId || ""),
     mentionOwnerId: String(raw.mentionOwnerId || ""),
     updatedAt,
@@ -197,9 +199,12 @@ export async function saveBroadcastChannel(kv, record) {
     if (!row.channelId || !row.webhookId || !row.webhookToken) {
       throw new Error("broadcast_channel_requires_webhook");
     }
-    row.mentionType = normalizeMentionType(record.mentionType);
-    row.mentionRoleId = row.mentionType === "role" ? String(record.mentionRoleId || "") : "";
-    row.mentionOwnerId = row.mentionType === "owner" ? String(record.mentionOwnerId || "") : "";
+    // 멘션을 고르지 않은 설정은 값을 비워 둡니다 — 발송할 때 기본값(서버장)을 씁니다.
+    if (record.mentionType !== undefined && record.mentionType !== null) {
+      row.mentionType = normalizeMentionType(record.mentionType);
+      row.mentionRoleId = row.mentionType === "role" ? String(record.mentionRoleId || "") : "";
+      row.mentionOwnerId = row.mentionType === "owner" ? String(record.mentionOwnerId || "") : "";
+    }
   }
   await kv.put(broadcastChannelKey(row.guildId), JSON.stringify(row));
   return row;

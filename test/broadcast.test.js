@@ -537,8 +537,11 @@ test("멘션: 없음 을 고른 서버는 기본 서버장 ping 을 쓰지 않�
   assert.equal(fetchImpl.calls.some((call) => call.url.includes("/guilds/")), false, "길드 정보를 부를 필요가 없다");
 });
 
-test("예전 공지 전용 채널 기록(멘션 값 없음)은 ping 없이 보낸다", async () => {
-  const fetchImpl = makeFetch({ "discord.com": jsonResponse({}, 204) });
+test("멘션 값을 안 적어 둔 예전 공지 전용 채널 기록은 서버장 ping 을 기본으로 쓴다", async () => {
+  const fetchImpl = makeFetch({
+    "discord.com/api/v10/guilds/1": () => jsonResponse({ id: "1", owner_id: "7777" }),
+    "discord.com": jsonResponse({}, 204),
+  });
   await handleBroadcast({
     request: makeRequest({ content: "공지" }),
     env: {
@@ -550,7 +553,8 @@ test("예전 공지 전용 채널 기록(멘션 값 없음)은 ping 없이 보�
     sleepImpl: noSleep,
   });
   const payload = JSON.parse(webhookCalls(fetchImpl)[0].init.body);
-  assert.equal(payload.content, undefined);
+  assert.equal(payload.content, "<@7777>");
+  assert.deepEqual(payload.allowed_mentions, { users: ["7777"] });
   assert.match(webhookCalls(fetchImpl)[0].url, /webhooks\/desig\/td$/);
 });
 

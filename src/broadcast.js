@@ -134,7 +134,7 @@ export function onePerGuild(targets, designated = {}, muted = new Set()) {
       channelId: String(row.channelId),
       webhookId: String(row.webhookId),
       webhookToken: String(row.webhookToken),
-      mentionType: row.mentionType || "none",
+      mentionType: row.mentionType,
       mentionRoleId: row.mentionRoleId || "",
       mentionOwnerId: row.mentionOwnerId || "",
       createdAt: String(row.createdAt || row.updatedAt || ""),

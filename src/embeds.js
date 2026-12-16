@@ -379,7 +379,10 @@ export function broadcastChannelSetEmbed({ channelId, reused = false, previousCh
 }
 
 /** 멘션 설정을 한 줄 한국어로. */
-export function mentionLine({ mentionType = "none", mentionRoleId = "", mentionOwnerId = "" } = {}) {
+export function mentionLine({ mentionType, mentionRoleId = "", mentionOwnerId = "" } = {}) {
+  if (mentionType === undefined || mentionType === null) {
+    return "ping 대상은 **서버장** 이에요 — `멘션` 으로 @everyone·@here·역할을 고를 수 있어요.";
+  }
   if (mentionType === "everyone") return "공지를 보낼 때 **@everyone** 을 함께 ping 해요.";
   if (mentionType === "here") return "공지를 보낼 때 **@here** 을 함께 ping 해요.";
   if (mentionType === "owner") {
