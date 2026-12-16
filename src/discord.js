@@ -175,6 +175,16 @@ export async function createChannelWebhook({ channelId, botToken, name, fetchImp
   return { ok: response.ok, status: response.status, body };
 }
 
+/** 채널에 있는 웹훅 목록을 읽습니다. Manage Webhooks 권한이 필요합니다. */
+export async function listChannelWebhooks({ channelId, botToken, fetchImpl = fetch }) {
+  const response = await fetchImpl(`${API_BASE}/channels/${channelId}/webhooks`, {
+    method: "GET",
+    headers: authHeaders(botToken),
+  });
+  const body = await readJson(response);
+  return { ok: response.ok, status: response.status, body };
+}
+
 /** 웹훅 토큰으로 지웁니다(봇 토큰 없이도 됩니다). 이미 없으면 404. */
 export async function deleteWebhook({ webhookId, webhookToken, fetchImpl = fetch }) {
   const response = await fetchImpl(`${API_BASE}/webhooks/${webhookId}/${webhookToken}`, {

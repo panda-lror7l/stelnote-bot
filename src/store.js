@@ -122,6 +122,67 @@ export async function countSubscriptions(kv) {
   return (await readSubscriptionIndex(kv)).length;
 }
 
+// `/봇 공지받기` 로 정한 서버별 공지 전용 채널(웹훅) — 개인 봇의 `/모든서버공지` 가 최우선으로 보냅니다.
+const BROADCAST_CHANNEL_PREFIX = "broadcast_channel:";
+
+export function broadcastChannelKey(guildId) {
+  return `${BROADCAST_CHANNEL_PREFIX}${guildId}`;
+}
+
+/** 서버에 정해 둔 공지 전용 채널. 없거나 깨졌으면 null. */
+export async function getBroadcastChannel(kv, guildId) {
+  const raw = await kv.get(broadcastChannelKey(guildId), "json");
+  if (!raw || typeof raw !== "object") return null;
+  const channelId = String(raw.channelId || "");
+  const webhookId = String(raw.webhookId || "");
+  const webhookToken = String(raw.webhookToken || "");
+  if (!channelId || !webhookId || !webhookToken) return null;
+  return {
+    guildId: String(raw.guildId || guildId),
+    channelId,
+    webhookId,
+    webhookToken,
+    updatedAt: String(raw.updatedAt || raw.createdAt || ""),
+  };
+}
+
+export async function saveBroadcastChannel(kv, record) {
+  const row = {
+    guildId: String(record.guildId),
+    channelId: String(record.channelId),
+    webhookId: String(record.webhookId),
+    webhookToken: String(record.webhookToken),
+    updatedAt: record.updatedAt || new Date().toISOString(),
+  };
+  await kv.put(broadcastChannelKey(row.guildId), JSON.stringify(row));
+  return row;
+}
+
+export async function deleteBroadcastChannel(kv, guildId) {
+  const key = broadcastChannelKey(guildId);
+  const existing = await kv.get(key, "json");
+  await kv.delete(key);
+  return Boolean(existing);
+}
+
+/** 모든 서버의 공지 전용 채널 — `/모든서버공지` 가 서버별 대표 채널을 고를 때 읽습니다. */
+export async function listBroadcastChannels(kv) {
+  const rows = [];
+  for (const key of await listByPrefix(kv, BROADCAST_CHANNEL_PREFIX)) {
+    const value = await kv.get(key, "json");
+    if (!value || typeof value !== "object") continue;
+    if (!value.guildId || !value.channelId || !value.webhookId || !value.webhookToken) continue;
+    rows.push({
+      guildId: String(value.guildId),
+      channelId: String(value.channelId),
+      webhookId: String(value.webhookId),
+      webhookToken: String(value.webhookToken),
+      updatedAt: String(value.updatedAt || value.createdAt || ""),
+    });
+  }
+  return rows;
+}
+
 export async function readSnapshot(kv, key) {
   return (await kv.get(key, "json")) || null;
 }

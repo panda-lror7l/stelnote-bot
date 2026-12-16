@@ -103,6 +103,7 @@ test("dryRun 이면 세기만 하고 아무 데도 보내지 않는다", async (
   assert.equal(body.guilds, 2);
   assert.equal(body.channels, 3, "구독 채널 수는 그대로 따로 돌려준다");
   assert.equal(body.skipped, 1);
+  assert.deepEqual(body.perGuild, { "1": 2, "2": 1 }, "서버별 구독 채널 수");
   assert.equal(body.sent, 0);
   assert.equal(fetchImpl.calls.length, 0);
 });
@@ -215,6 +216,83 @@ test("onePerGuild — 같은 시각이면 channelId 가 작은 채널, 길드 �
     picked.map((row) => row.webhookId),
     ["b", "e", "c", "d"]
   );
+});
+
+test("/봇 공지받기 로 정한 공지 전용 채널이 구독 대표 채널보다 우선한다", async () => {
+  const fetchImpl = makeFetch({ "discord.com": jsonResponse({}, 204) });
+  const response = await handleBroadcast({
+    request: makeRequest({ content: "공지" }),
+    env: {
+      BROADCAST_SECRET: SECRET,
+      STELNOTE_KV: makeKV({
+        "subs:all": subsIndex([
+          { guildId: "1", channelId: "11", webhookId: "aaa", webhookToken: "t1", createdAt: "2026-12-12T00:00:00.000Z" },
+          { guildId: "1", channelId: "12", webhookId: "bbb", webhookToken: "t2", createdAt: "2026-12-13T00:00:00.000Z" },
+          { guildId: "2", channelId: "21", webhookId: "ccc", webhookToken: "t3" },
+        ]),
+        "broadcast_channel:1": JSON.stringify({
+          guildId: "1",
+          channelId: "99",
+          webhookId: "desig",
+          webhookToken: "td",
+          updatedAt: "2026-12-16T00:00:00.000Z",
+        }),
+      }),
+    },
+    fetchImpl,
+    sleepImpl: noSleep,
+  });
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.total, 2, "서버 1은 공지 전용 채널, 서버 2는 구독 대표 채널");
+  assert.equal(body.guilds, 2);
+  assert.equal(body.sent, 2);
+  assert.equal(body.channels, 3, "구독 채널 수는 그대로");
+  assert.deepEqual(body.perGuild, { "1": 2, "2": 1 });
+  assert.equal(body.skipped, 2, "공지 전용 채널이 있는 서버 1의 구독 채널 2개는 건너뛴다");
+  assert.equal(fetchImpl.calls.length, 2);
+  const urls = fetchImpl.calls.map((call) => call.url);
+  assert.ok(urls.some((url) => /webhooks\/desig\/td$/.test(url)), "공지 전용 채널로 보낸다");
+  assert.ok(urls.some((url) => /webhooks\/ccc\/t3$/.test(url)), "구독만 한 서버는 대표 구독 채널로 보낸다");
+  assert.equal(urls.some((url) => /webhooks\/(aaa|bbb)\//.test(url)), false, "공지 전용 채널이 있는 서버의 구독 채널에는 보내지 않는다");
+});
+
+test("/봇 공지받기 만 정한 서버(구독 채널 없음)도 공지를 받는다", async () => {
+  const fetchImpl = makeFetch({ "discord.com": jsonResponse({}, 204) });
+  const response = await handleBroadcast({
+    request: makeRequest({ content: "공지", dryRun: true }),
+    env: {
+      BROADCAST_SECRET: SECRET,
+      STELNOTE_KV: makeKV({
+        "broadcast_channel:7": JSON.stringify({
+          guildId: "7",
+          channelId: "77",
+          webhookId: "only",
+          webhookToken: "to",
+        }),
+      }),
+    },
+    fetchImpl,
+    sleepImpl: noSleep,
+  });
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.total, 1);
+  assert.equal(body.guilds, 1);
+  assert.equal(body.channels, 0);
+  assert.deepEqual(body.perGuild, {});
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test("onePerGuild — 공지 전용 채널이 있는 서버는 구독 대상 대신 그것만 남긴다", () => {
+  const picked = onePerGuild(
+    [
+      { guildId: "1", channelId: "11", webhookId: "a", createdAt: "2026-12-12T00:00:00.000Z" },
+      { guildId: "2", channelId: "21", webhookId: "b", createdAt: "2026-12-12T00:00:00.000Z" },
+    ],
+    { 1: { guildId: "1", channelId: "99", webhookId: "desig", webhookToken: "td" } }
+  );
+  assert.deepEqual(picked.map((row) => row.webhookId), ["b", "desig"]);
 });
 
 test("한 채널이 실패해도 나머지는 보내고 실패 건수를 돌려준다", async () => {

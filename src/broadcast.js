@@ -11,7 +11,7 @@
 import { LOGO_URL, WEBHOOK_NAME } from "./config.js";
 import { broadcastEmbed } from "./embeds.js";
 import { executeWebhook } from "./discord.js";
-import { listAllSubscriptions } from "./store.js";
+import { listAllSubscriptions, listBroadcastChannels } from "./store.js";
 
 export const BROADCAST_PATH = "/api/broadcast";
 export const DEFAULT_TITLE = "📢 스텔노트 알림 봇 안내";
@@ -90,10 +90,14 @@ function isEarlierTarget(candidate, current) {
 
 /**
  * 서버(guildId)마다 공지를 받을 대표 채널을 하나만 고릅니다.
- * 그 서버에서 가장 먼저 알림을 걸어 둔 채널(createdAt 오름차순, 같거나 없으면 channelId 순)을 남깁니다.
- * guildId 가 없는 대상(웹훅 DM 등)은 합치지 않고 그대로 둡니다.
+ *  · `/봇 공지받기` 로 공지 전용 채널을 정해 둔 서버는 그 채널이 최우선입니다.
+ *  · 정하지 않은 서버는 가장 먼저 알림을 걸어 둔 채널(createdAt 오름차순, 같거나 없으면 channelId 순)을 남깁니다.
+ *  · guildId 가 없는 대상(웹훅 DM 등)은 합치지 않고 그대로 둡니다.
+ * @param {Array} targets 구독 채널(웹훅) 목록
+ * @param {Object|Map} designated `guildId` → 공지 전용 채널({ guildId, channelId, webhookId, webhookToken })
  */
-export function onePerGuild(targets) {
+export function onePerGuild(targets, designated = {}) {
+  const preferred = designated instanceof Map ? Object.fromEntries(designated) : designated && typeof designated === "object" ? designated : {};
   const picked = new Map();
   const loose = [];
   for (const target of Array.isArray(targets) ? targets : []) {
@@ -101,8 +105,19 @@ export function onePerGuild(targets) {
       loose.push(target);
       continue;
     }
+    if (preferred[target.guildId]) continue; // 공지 전용 채널이 있으면 구독 채널은 건너뜁니다.
     const current = picked.get(target.guildId);
     if (!current || isEarlierTarget(target, current)) picked.set(target.guildId, target);
+  }
+  for (const [guildId, row] of Object.entries(preferred)) {
+    if (!guildId || !row || !row.channelId || !row.webhookId || !row.webhookToken) continue;
+    picked.set(guildId, {
+      guildId: String(guildId),
+      channelId: String(row.channelId),
+      webhookId: String(row.webhookId),
+      webhookToken: String(row.webhookToken),
+      createdAt: String(row.createdAt || row.updatedAt || ""),
+    });
   }
   return [...picked.values(), ...loose];
 }
@@ -167,10 +182,25 @@ export async function handleBroadcast({
   }
 
   const subscribed = uniqueTargets(subscriptions);
-  const targets = onePerGuild(subscribed);
+  // 서버별 `/봇 공지받기` 공지 전용 채널(있으면 구독 채널보다 우선).
+  let designated = {};
+  try {
+    const rows = await listBroadcastChannels(kv);
+    designated = Object.fromEntries(rows.map((row) => [row.guildId, row]));
+  } catch {
+    designated = {};
+  }
+  const targets = onePerGuild(subscribed, designated);
   const channels = subscribed.length;
-  const skipped = channels - targets.length;
+  const selected = new Set(targets.map((row) => `${row.guildId}:${row.webhookId}`));
+  const skipped = subscribed.filter((row) => !selected.has(`${row.guildId}:${row.webhookId}`)).length;
   const guilds = new Set(targets.map((row) => row.guildId).filter(Boolean)).size;
+  // /서버현황 이 서버별로 ✅/❌ 를 표시할 수 있게 구독 채널 수를 guildId 별로 센다.
+  const perGuild = {};
+  for (const row of subscribed) {
+    if (!row.guildId) continue;
+    perGuild[row.guildId] = (perGuild[row.guildId] || 0) + 1;
+  }
   const payload = broadcastPayload({
     title: body.title,
     content: content.slice(0, MAX_CONTENT),
@@ -180,7 +210,7 @@ export async function handleBroadcast({
   });
 
   if (body.dryRun === true) {
-    return json({ ok: true, dryRun: true, total: targets.length, guilds, channels, skipped, sent: 0, failed: 0 });
+    return json({ ok: true, dryRun: true, total: targets.length, guilds, channels, skipped, perGuild, sent: 0, failed: 0 });
   }
 
   let sent = 0;
@@ -214,6 +244,7 @@ export async function handleBroadcast({
     guilds,
     channels,
     skipped,
+    perGuild,
     sent,
     failed,
     failures: failures.slice(0, 20),

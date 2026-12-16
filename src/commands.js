@@ -8,18 +8,23 @@
 //   /제보 [내용] [유형]                 버그·건의·문의를 운영자에게
 
 import { DISCLAIMER, MEMBERS, NOTICE_MEMBERS, WEBHOOK_NAME, findMember, memberName } from "./config.js";
-import { createChannelWebhook, deferred, deleteWebhook, readCommand, reply } from "./discord.js";
+import { createChannelWebhook, deferred, deleteWebhook, listChannelWebhooks, readCommand, reply } from "./discord.js";
 import { getNotices, getStatus } from "./api.js";
 import {
   ALERT_TYPES,
+  deleteBroadcastChannel,
   deleteSubscription,
+  getBroadcastChannel,
   getSubscription,
   listGuildSubscriptions,
   normalizeTypes,
+  saveBroadcastChannel,
   saveSubscription,
 } from "./store.js";
 import {
   ALERT_TYPE_CHOICES,
+  broadcastChannelRemovedEmbed,
+  broadcastChannelSetEmbed,
   errorEmbed,
   listEmbed,
   memberStatusEmbed,
@@ -142,6 +147,34 @@ export const COMMANDS = [
     ],
   },
   {
+    name: "봇",
+    description: "봇 업데이트·운영 공지를 받을 채널을 정해요",
+    type: 1,
+    dm_permission: false,
+    default_member_permissions: "32",
+    options: [
+      {
+        type: 1,
+        name: "공지받기",
+        description: "봇 업데이트·운영 공지를 받을 채널을 지정해요",
+        options: [
+          {
+            type: 7,
+            name: "채널",
+            description: "공지를 받을 채널 (텍스트·공지 채널)",
+            required: true,
+            channel_types: [0, 5],
+          },
+        ],
+      },
+      {
+        type: 1,
+        name: "공지끄기",
+        description: "이 서버의 봇 공지 수신을 멈춰요",
+      },
+    ],
+  },
+  {
     name: "제보",
     description: "버그·건의·문의를 운영자에게 보내요",
     type: 1,
@@ -173,6 +206,7 @@ export async function runCommand({ interaction, env, fetchImpl = fetch, now = Da
   if (name === "상태") return statusCommand({ env, fetchImpl, now, options });
   if (name === "대시보드") return dashboardCommand({ env, fetchImpl, now });
   if (name === "공지") return noticeCommand({ env, fetchImpl, now, guildId, sub, options, resolved });
+  if (name === "봇") return botNoticeCommand({ env, interaction, fetchImpl, now, guildId, sub, options, resolved });
   if (name === "제보") return reportCommand({ env, interaction, fetchImpl, now });
   if (name === "답변") return replyCommand({ env, interaction, fetchImpl, now });
 
@@ -316,6 +350,173 @@ function setupNotice({ env, kv, fetchImpl, now, guildId, options, resolved }) {
         return { embeds: [setupEmbed(saved)] };
       } catch {
         return { embeds: [errorEmbed("설정을 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.")] };
+      }
+    },
+  };
+}
+
+export const PERM_ADMINISTRATOR = 1n << 3n; // 8
+export const PERM_MANAGE_GUILD = 1n << 5n; // 32
+
+/** 서버 관리자(Manage Guild) 또는 관리자(Administrator) 권한이 있는지 확인한다. */
+export function canManageGuild(interaction) {
+  const raw = interaction && interaction.member ? interaction.member.permissions : undefined;
+  if (raw === undefined || raw === null || raw === "") return false;
+  try {
+    const bits = BigInt(String(raw));
+    return (bits & PERM_ADMINISTRATOR) !== 0n || (bits & PERM_MANAGE_GUILD) !== 0n;
+  } catch {
+    return false;
+  }
+}
+
+/** `/봇 공지받기` · `/봇 공지끄기` — 서버 관리자만. */
+export function botNoticeCommand({ env, interaction, fetchImpl = fetch, now = Date.now(), guildId, sub, options = {}, resolved = {} }) {
+  if (!guildId) {
+    return { response: reply({ content: "서버 안에서만 쓸 수 있어요.", ephemeral: true }) };
+  }
+  if (!canManageGuild(interaction)) {
+    return {
+      response: reply({
+        content: "이 명령은 **서버 관리** 권한이 있는 관리자만 쓸 수 있어요.",
+        ephemeral: true,
+      }),
+    };
+  }
+  const kv = env && env.STELNOTE_KV;
+  if (!kv) {
+    return { response: reply({ content: "저장소가 연결되지 않았어요.", ephemeral: true }) };
+  }
+  if (sub === "공지받기") return setupBroadcastChannel({ env, kv, fetchImpl, now, guildId, options, resolved });
+  if (sub === "공지끄기") return removeBroadcastChannel({ kv, fetchImpl, guildId });
+  return {
+    response: reply({ content: "`/봇 공지받기` 또는 `/봇 공지끄기` 중에서 골라 주세요.", ephemeral: true }),
+  };
+}
+
+function setupBroadcastChannel({ env, kv, fetchImpl, now, guildId, options, resolved }) {
+  const channelId = options["채널"] ? String(options["채널"]) : "";
+  if (!channelId) {
+    return { response: reply({ content: "공지를 받을 채널을 골라 주세요.", ephemeral: true }) };
+  }
+  const channel = resolved && resolved.channels ? resolved.channels[channelId] : null;
+  if (channel && !TEXT_CHANNEL_TYPES.includes(channel.type)) {
+    const typeName = CHANNEL_TYPE_NAME[channel.type] || "이";
+    return {
+      response: reply({
+        content: `${typeName} 채널에는 웹훅을 만들 수 없어요. 일반 텍스트 채널을 골라 주세요.`,
+        ephemeral: true,
+      }),
+    };
+  }
+
+  return {
+    response: deferred({ ephemeral: true }),
+    work: async () => {
+      try {
+        const previous = await getBroadcastChannel(kv, guildId);
+        const botToken = env.DISCORD_BOT_TOKEN;
+
+        // 이 채널에 이미 있는 '스텔노트 알림' 웹훅을 먼저 찾아본다(있으면 새로 만들지 않는다).
+        let webhook = null;
+        const listed = await listChannelWebhooks({ channelId, botToken, fetchImpl });
+        if (listed.ok && Array.isArray(listed.body)) {
+          const match = listed.body.find(
+            (row) => row && String(row.name || "") === WEBHOOK_NAME && row.id && row.token
+          );
+          if (match) webhook = { id: String(match.id), token: String(match.token), reused: true };
+        }
+
+        if (!webhook) {
+          const created = await createChannelWebhook({
+            channelId,
+            botToken,
+            name: WEBHOOK_NAME,
+            fetchImpl,
+          });
+          if (!created.ok) {
+            if (created.status === 403) {
+              return {
+                embeds: [
+                  errorEmbed(
+                    "이 채널에 웹훅을 만들 권한이 없어요. 서버 설정 → 역할에서 봇에게 **웹훅 관리** 권한을 주거나, 채널 권한에서 봇을 풀어 주세요.",
+                    { title: "권한이 모자라요" }
+                  ),
+                ],
+              };
+            }
+            if (created.status === 404) {
+              return { embeds: [errorEmbed("그 채널을 찾지 못했어요. 다시 골라 주세요.")] };
+            }
+            return { embeds: [errorEmbed(`웹훅을 만들지 못했어요. (HTTP ${created.status})`)] };
+          }
+          const body = created.body || {};
+          if (!body.id || !body.token) {
+            return { embeds: [errorEmbed("웹훅 주소를 받지 못했어요. 잠시 뒤 다시 시도해 주세요.")] };
+          }
+          webhook = { id: String(body.id), token: String(body.token), reused: false };
+        }
+
+        const saved = await saveBroadcastChannel(kv, {
+          guildId,
+          channelId,
+          webhookId: webhook.id,
+          webhookToken: webhook.token,
+          updatedAt: new Date(now).toISOString(),
+        });
+
+        // 다른 채널로 옮긴 경우, 예전 공지 전용 웹훅이 구독 웹훅과 따로라면 정리한다.
+        const moved = Boolean(previous && previous.channelId && previous.channelId !== channelId);
+        if (moved && previous.webhookId && previous.webhookToken) {
+          const subs = await listGuildSubscriptions(kv, guildId).catch(() => []);
+          const sharedWithSub = subs.some((row) => String(row.webhookId) === previous.webhookId);
+          if (!sharedWithSub) {
+            try {
+              await deleteWebhook({ webhookId: previous.webhookId, webhookToken: previous.webhookToken, fetchImpl });
+            } catch {
+              // 예전 웹훅 정리가 실패해도 새 공지 채널 설정은 그대로 저장한다.
+            }
+          }
+        }
+
+        return {
+          embeds: [
+            broadcastChannelSetEmbed({
+              channelId: saved.channelId,
+              reused: webhook.reused,
+              previousChannelId: moved ? previous.channelId : "",
+            }),
+          ],
+        };
+      } catch {
+        return { embeds: [errorEmbed("공지 채널을 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.")] };
+      }
+    },
+  };
+}
+
+function removeBroadcastChannel({ kv, fetchImpl, guildId }) {
+  return {
+    response: deferred({ ephemeral: true }),
+    work: async () => {
+      try {
+        const previous = await getBroadcastChannel(kv, guildId);
+        if (!previous) {
+          return { embeds: [errorEmbed("이 서버에는 아직 `/봇 공지받기` 로 정한 공지 채널이 없어요.")] };
+        }
+        const subs = await listGuildSubscriptions(kv, guildId).catch(() => []);
+        const sharedWithSub = subs.some((row) => String(row.webhookId) === previous.webhookId);
+        await deleteBroadcastChannel(kv, guildId);
+        if (!sharedWithSub && previous.webhookId && previous.webhookToken) {
+          try {
+            await deleteWebhook({ webhookId: previous.webhookId, webhookToken: previous.webhookToken, fetchImpl });
+          } catch {
+            // 웹훅 정리가 실패해도 설정은 꺼 둔 상태.
+          }
+        }
+        return { embeds: [broadcastChannelRemovedEmbed(previous.channelId)] };
+      } catch {
+        return { embeds: [errorEmbed("공지 수신 설정을 끄지 못했어요. 잠시 뒤 다시 시도해 주세요.")] };
       }
     },
   };

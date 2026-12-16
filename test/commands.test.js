@@ -50,9 +50,9 @@ async function run(args, env) {
   return runCommand({ interaction: args.interaction, env, fetchImpl: env.__fetch, now: NOW });
 }
 
-test("슬래시 커맨드 정의는 /공지 서브커맨드 4개·/상태·/대시보드·/제보로 이루어진다", () => {
+test("슬래시 커맨드 정의는 /공지 서브커맨드 4개·/상태·/대시보드·/봇·/제보로 이루어진다", () => {
   const names = COMMANDS.map((command) => command.name).sort();
-  assert.deepEqual(names, ["공지", "상태", "대시보드", "제보"].sort());
+  assert.deepEqual(names, ["공지", "상태", "대시보드", "봇", "제보"].sort());
   const noticeCommand = COMMANDS.find((command) => command.name === "공지");
   const subs = noticeCommand.options.filter((option) => option.type === 1).map((option) => option.name);
   assert.deepEqual(subs, ["설정", "보기", "해제", "목록"]);
@@ -362,4 +362,116 @@ test("API 가 죽어 있으면 안내 임베드를 준다", async () => {
   const result = await run({ interaction: interactionOf({ name: "상태" }) }, env);
   const payload = await result.work();
   assert.match(payload.embeds[0].description, /응답하지 않았어요/);
+});
+
+// ---------- /봇 공지받기 · /봇 공지끄기 ----------
+
+function botInteraction({ sub = "공지받기", channelId = "444", permissions = "32", resolved = { channels: { 444: { type: 0 } } } } = {}) {
+  const base = interactionOf({
+    name: "봇",
+    sub,
+    options: sub === "공지받기" ? [{ name: "채널", type: 7, value: channelId }] : [],
+    resolved,
+  });
+  return { ...base, member: permissions === null ? undefined : { permissions } };
+}
+
+test("/봇 공지받기 는 관리자만 쓸 수 있고, 아니면 안내만 한다", async () => {
+  const kv = makeKV();
+  const env = envWith(kv);
+  for (const permissions of ["0", null]) {
+    const result = await run({ interaction: botInteraction({ permissions }) }, env);
+    assert.equal(result.response.type, 4);
+    assert.match(result.response.data.content, /서버 관리/);
+    assert.equal(result.response.data.flags, 64);
+  }
+  assert.equal(env.__fetch.calls.length, 0);
+  assert.equal(await kv.get("broadcast_channel:900"), null);
+});
+
+test("/봇 공지받기 는 채널에 '스텔노트 알림' 웹훅을 만들고 KV 에 저장한다", async () => {
+  const kv = makeKV();
+  const fetch = makeFetch({
+    "discord.com/api/v10/channels/444/webhooks": (url, init) => {
+      if (init.method === "GET") return jsonResponse([]);
+      return jsonResponse({ id: "wh-new", token: "tok-new", channel_id: "444", name: "스텔노트 알림" });
+    },
+  });
+  const env = { ...envWith(kv), __fetch: fetch };
+  const result = await run({ interaction: botInteraction({ permissions: "8" }) }, env);
+  assert.equal(result.response.type, 5);
+  const payload = await result.work();
+  assert.match(payload.embeds[0].title, /봇 공지를 받을 채널을 정했어요/);
+  assert.match(payload.embeds[0].description, /<#444>/);
+  const saved = await kv.get("broadcast_channel:900", "json");
+  assert.equal(saved.channelId, "444");
+  assert.equal(saved.webhookId, "wh-new");
+  assert.equal(saved.webhookToken, "tok-new");
+  const post = fetch.calls.find((call) => call.init.method === "POST");
+  assert.ok(post, "웹훅을 새로 만든다");
+  assert.equal(JSON.parse(post.init.body).name, "스텔노트 알림");
+});
+
+test("/봇 공지받기 는 채널에 이미 있는 스텔노트 알림 웹훅을 재사용한다", async () => {
+  const kv = makeKV();
+  const fetch = makeFetch({
+    "discord.com/api/v10/channels/444/webhooks": () =>
+      jsonResponse([
+        { id: "wh-other", token: "x", name: "다른 봇" },
+        { id: "wh1", token: "wh-token", name: "스텔노트 알림", channel_id: "444" },
+      ]),
+  });
+  const env = { ...envWith(kv), __fetch: fetch };
+  const result = await run({ interaction: botInteraction() }, env);
+  const payload = await result.work();
+  assert.match(payload.embeds[0].description, /이미 있는/);
+  assert.equal(fetch.calls.some((call) => call.init.method === "POST"), false, "웹훅을 새로 만들지 않는다");
+  const saved = await kv.get("broadcast_channel:900", "json");
+  assert.equal(saved.webhookId, "wh1");
+  assert.equal(saved.webhookToken, "wh-token");
+});
+
+test("/봇 공지받기 는 다른 채널로 옮기면 예전 공지 전용 웹훅을 정리한다", async () => {
+  const kv = makeKV({
+    "broadcast_channel:900": JSON.stringify({ guildId: "900", channelId: "111", webhookId: "old", webhookToken: "old-t", updatedAt: "2026-12-15T00:00:00.000Z" }),
+  });
+  const fetch = makeFetch({
+    "discord.com/api/v10/channels/444/webhooks": (url, init) => {
+      if (init.method === "GET") return jsonResponse([{ id: "wh1", token: "tok1", name: "스텔노트 알림" }]);
+      return jsonResponse({ id: "wh-new", token: "tok-new" });
+    },
+    "discord.com/api/v10/webhooks/old/old-t": () => jsonResponse({}, 204),
+  });
+  const env = { ...envWith(kv), __fetch: fetch };
+  const result = await run({ interaction: botInteraction() }, env);
+  const payload = await result.work();
+  assert.match(payload.embeds[0].description, /이전 공지 채널/);
+  const saved = await kv.get("broadcast_channel:900", "json");
+  assert.equal(saved.channelId, "444");
+  assert.ok(fetch.calls.some((call) => call.init.method === "DELETE" && call.url.includes("/webhooks/old/old-t")));
+});
+
+test("/봇 공지끄기 는 공지 전용 채널을 지우고 웹훅도 정리한다", async () => {
+  const kv = makeKV({
+    "broadcast_channel:900": JSON.stringify({ guildId: "900", channelId: "444", webhookId: "wh-off", webhookToken: "off-t", updatedAt: "2026-12-16T00:00:00.000Z" }),
+  });
+  const fetch = makeFetch({ "discord.com/api/v10/webhooks/wh-off/off-t": () => jsonResponse({}, 204) });
+  const env = { ...envWith(kv), __fetch: fetch };
+  const result = await run({ interaction: botInteraction({ sub: "공지끄기", permissions: "32" }) }, env);
+  const payload = await result.work();
+  assert.match(payload.embeds[0].title, /봇 공지 수신을 껐어요/);
+  assert.equal(await kv.get("broadcast_channel:900"), null);
+  assert.ok(fetch.calls.some((call) => call.init.method === "DELETE"));
+});
+
+test("/봇 공지받기 는 텍스트·공지 채널이 아니면 거절한다", async () => {
+  const kv = makeKV();
+  const env = envWith(kv);
+  const result = await run(
+    { interaction: botInteraction({ channelId: "333", resolved: { channels: { 333: { type: 2 } } } }) },
+    env
+  );
+  assert.equal(result.response.type, 4);
+  assert.match(result.response.data.content, /음성/);
+  assert.equal(env.__fetch.calls.length, 0);
 });

@@ -346,6 +346,37 @@ export function removedEmbed(channelId) {
   };
 }
 
+/** /봇 공지받기 결과 — 봇 업데이트·운영 공지를 받을 전용 채널. */
+export function broadcastChannelSetEmbed({ channelId, reused = false, previousChannelId = "" } = {}) {
+  const lines = [];
+  if (reused) lines.push(`<#${channelId}> 채널에 이미 있는 **스텔노트 알림** 웹훅을 공지 채널로 연결했어요.`);
+  else lines.push(`<#${channelId}> 채널에 **스텔노트 알림** 웹훅을 만들었어요.`);
+  if (previousChannelId && previousChannelId !== channelId) {
+    lines.push(`이전 공지 채널(<#${previousChannelId}>) 대신 이 채널로 보내요.`);
+  }
+  lines.push("", "앞으로 봇 업데이트·운영 공지는 이 서버의 이 채널로 보내요.");
+  lines.push("카페 공지·생방송 알림은 `/공지 설정` 으로 따로 받을 수 있어요.");
+  lines.push("바꾸거나 끄려면 다시 `/봇 공지받기` 또는 `/봇 공지끄기` 를 쓰면 돼요.");
+  return {
+    title: "✅ 봇 공지를 받을 채널을 정했어요",
+    description: lines.join("\n"),
+    color: COLOR.ok,
+    footer: FOOTER,
+  };
+}
+
+/** /봇 공지끄기 결과. */
+export function broadcastChannelRemovedEmbed(channelId = "") {
+  return {
+    title: "🧹 봇 공지 수신을 껐어요",
+    description: channelId
+      ? `<#${channelId}> 채널로 가던 봇 업데이트·운영 공지를 멈췄어요.`
+      : "봇 업데이트·운영 공지 수신을 멈췄어요.",
+    color: COLOR.neutral,
+    footer: FOOTER,
+  };
+}
+
 /** /공지 목록 — 이 서버에 걸린 알림. */
 export function listEmbed(subs) {
   if (!subs.length) {
