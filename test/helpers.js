@@ -87,7 +87,7 @@ export function makeFetch(routes = {}) {
   return fn;
 }
 
-export function notice({ id, memberId = "tabi", memberName = "아라하시 타비", title = "공지", tags = [], minutesAgo = 5, preview, previewLocked = false, now = Date.parse("2026-12-13T13:00:00.000Z") }) {
+export function notice({ id, memberId = "tabi", memberName = "아라하시 타비", title = "공지", tags = [], minutesAgo = 5, preview, previewLocked = false, scheduleHint, now = Date.parse("2026-12-13T13:00:00.000Z") }) {
   const ms = now - minutesAgo * 60000;
   const payload = {
     id: String(id),
@@ -103,6 +103,7 @@ export function notice({ id, memberId = "tabi", memberName = "아라하시 타�
   };
   if (preview !== undefined) payload.preview = preview;
   if (previewLocked) payload.previewLocked = true;
+  if (scheduleHint !== undefined) payload.scheduleHint = scheduleHint;
   return payload;
 }
 

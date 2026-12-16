@@ -257,3 +257,57 @@ test("/공지 보기 목록에도 작성 시각과 본문 한 줄이 붙는다",
   assert.doesNotMatch(embed.description, /회원 전용 글이라/);
   assert.match(embed.description, /\*\*\[사진 글\]/);
 });
+
+test("회원 전용 글에는 잠금 안내와 StelLight 오늘 일정을 함께 보여 준다", () => {
+  const locked = notice({
+    id: 6000,
+    memberId: "lize",
+    memberName: "아카네 리제",
+    title: "오노ㅜ은",
+    preview: null,
+    previewLocked: true,
+    scheduleHint: "18:20 · 저챗 + 크랙 광고 방송 예정",
+  });
+  const embed = noticeAlertEmbed(locked);
+  assertEmbedLimits(embed);
+  const lines = embed.description.split("\n");
+  assert.equal(lines[1], "> 🔒 회원 전용 글이라 본문 미리보기를 불러올 수 없어요.");
+  assert.equal(lines[2], "> 📅 오늘 일정 · 18:20 · 저챗 + 크랙 광고 방송 예정 (StelLight · MIT)");
+
+  // 미리보기를 못 읽은 다른 경우에도 같은 줄이 붙는다.
+  const missing = noticeAlertEmbed(
+    notice({ id: 6001, title: "사진 글", preview: null, scheduleHint: "오늘 휴방" })
+  );
+  assert.match(missing.description, /> 📅 오늘 일정 · 오늘 휴방 \(StelLight · MIT\)/);
+});
+
+test("본문 미리보기가 있으면 StelLight 일정 줄은 붙이지 않는다", () => {
+  const open = noticeAlertEmbed(
+    notice({ id: 6002, title: "오늘 방송!", preview: "오후 9시에 켤게요", scheduleHint: "18:20 · 저챗" })
+  );
+  assert.doesNotMatch(open.description, /StelLight/);
+  assert.match(open.description, /> 오후 9시에 켤게요/);
+});
+
+test("/공지 보기 목록에서도 미리보기가 없으면 StelLight 오늘 일정을 한 줄로 보여 준다", () => {
+  const notices = [
+    notice({ id: 6100, title: "공개 글", preview: "본문 앞부분", scheduleHint: "18:20 · 저챗" }),
+    notice({
+      id: 6101,
+      memberId: "lize",
+      memberName: "아카네 리제",
+      title: "오노ㅜ은",
+      preview: null,
+      previewLocked: true,
+      scheduleHint: "18:20 · 저챗 + 크랙 광고 방송 예정",
+    }),
+    notice({ id: 6102, title: "일정 없는 글", preview: null, previewLocked: true, scheduleHint: null }),
+  ];
+  const embed = noticesEmbed({ ok: true, notices }, { now: NOW });
+  assertEmbedLimits(embed);
+  assert.match(embed.description, /> 📅 18:20 · 저챗 \+ 크랙 광고 방송 예정 \(StelLight · MIT\)/);
+  // 공개 글 줄에는 일정이 붙지 않는다.
+  assert.doesNotMatch(embed.description, /본문 앞부분\n> 📅/);
+  // 일정이 null 이면 줄을 만들지 않는다.
+  assert.doesNotMatch(embed.description, /> 📅 null/);
+});

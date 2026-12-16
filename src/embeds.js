@@ -62,12 +62,19 @@ function noticeWhen(notice) {
   return { kst, rel: seconds === null ? "" : `<t:${seconds}:R>` };
 }
 
-/** 본문 미리보기 한 줄. 없으면 카페에서 보도록 짧게 안내합니다. */
-function previewLine(notice, max = 180) {
+/** 오늘 일정 힌트에 붙이는 출처 표기 — StelLight 는 MIT 라이선스 오픈소스 팬 프로젝트입니다. */
+export const STELLIGHT_CREDIT = "StelLight · MIT";
+
+/** 본문 미리보기 줄. 없으면 카페 안내를, StelLight 오늘 일정이 있으면 일정 줄을 함께 붙입니다. */
+function previewLines(notice, max = 180) {
   const text = truncate(notice && notice.preview, max);
-  if (text) return `> ${text}`;
-  if (notice && notice.previewLocked) return "> 🔒 회원 전용 글이라 본문 미리보기를 불러올 수 없어요.";
-  return "> 본문 미리보기는 카페에서 확인해 주세요.";
+  if (text) return [`> ${text}`];
+  const lines = [];
+  if (notice && notice.previewLocked) lines.push("> 🔒 회원 전용 글이라 본문 미리보기를 불러올 수 없어요.");
+  else lines.push("> 본문 미리보기는 카페에서 확인해 주세요.");
+  const hint = truncate(notice && notice.scheduleHint, 160);
+  if (hint) lines.push(`> 📅 오늘 일정 · ${hint} (${STELLIGHT_CREDIT})`);
+  return lines;
 }
 
 /** /상태 — 전체 현황. 생방·방종·휴방·일정공지·대기로 나눠 보여 줍니다. */
@@ -241,7 +248,10 @@ export function noticesEmbed(payload, { now = Date.now(), label = "" } = {}) {
     const preview = truncate(notice.preview, 80);
     // 제목과 본문이 같은 짧은 글은 미리보기를 한 번만 보여 줍니다.
     const body = preview && preview !== titleText ? `\n> ${preview}` : "";
-    return `${head}${title}\n> ${meta}${body}`;
+    // 본문을 못 읽는 글이면 그 자리에 StelLight 오늘 일정을 한 줄로 보여 줍니다.
+    const hint = !notice.preview ? truncate(notice.scheduleHint, 100) : "";
+    const schedule = hint ? `\n> 📅 ${hint} (${STELLIGHT_CREDIT})` : "";
+    return `${head}${title}\n> ${meta}${body}${schedule}`;
   });
   return {
     title: label ? `📋 카페 공지 · ${label}` : "📋 카페 공지",
@@ -265,7 +275,7 @@ export function noticeAlertEmbed(notice) {
   const lines = [];
   const when = noticeWhen(notice);
   if (when) lines.push(`🕘 ${when.kst} (KST)${when.rel ? ` · ${when.rel}` : ""}`);
-  lines.push(previewLine(notice));
+  lines.push(...previewLines(notice));
   const tags = tagsText(notice.tags);
   if (tags) lines.push(tags);
   embed.description = lines.join("\n");
