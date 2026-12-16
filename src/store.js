@@ -5,6 +5,7 @@
 //   snap:live                  생방송 중인 멤버와 방송 시작 시각
 //   state:ready                첫 스냅샷을 찍었는지
 //   state:last_watch           크론이 마지막으로 확인한 시각(10분에 한 번만 씁니다)
+//   state:pending_time         회원 전용 공지 중 방송 시각을 기다리는 웹훅 메시지 목록(30분 뒤 정리)
 // KV 무료 한도(하루 쓰기 1,000회, 목록 조회 1,000회)를 아끼려고 스냅샷은 바뀔 때만,
 // 구독 목록은 색인 한 번 읽기로 가져옵니다.
 
@@ -14,6 +15,7 @@ export const KEY = {
   live: "snap:live",
   subs: "subs:all",
   lastWatch: "state:last_watch",
+  pendingTimes: "state:pending_time",
 };
 
 const SUB_PREFIX = "sub:";

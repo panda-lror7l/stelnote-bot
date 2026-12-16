@@ -228,6 +228,40 @@ test("카페 알림은 작성 시각과 본문 앞부분을 함께 보여 준다
   assert.equal(lines[2], "`공지`");
   assert.equal(embed.timestamp, target.timestamp);
   assert.equal(embed.fields[0].name, "게시판");
+  assert.equal(embed.title, "⏰ 21:00 방송 · 오늘 방송!");
+});
+
+test("공지 알림 제목 앞에 방송 시각·휴방을 붙인다", () => {
+  const locked = noticeAlertEmbed(
+    notice({
+      id: 4101,
+      title: "오노ㅜ은",
+      preview: null,
+      previewLocked: true,
+      scheduleHint: "18:20 · 저챗 + 크랙 광고 방송 예정",
+      broadcastTime: "18:20",
+    })
+  );
+  assert.equal(locked.title, "⏰ 18:20 방송 · 오노ㅜ은");
+
+  // API 에 broadcastTime 이 없어도 StelLight 일정 힌트에서 읽는다.
+  const viaHint = noticeAlertEmbed(
+    notice({ id: 4102, title: "오늘 방송", preview: null, previewLocked: true, scheduleHint: "18:20 · 저챗" })
+  );
+  assert.equal(viaHint.title, "⏰ 18:20 방송 · 오늘 방송");
+
+  const titleTime = noticeAlertEmbed(notice({ id: 4103, title: "저녁 8시 반에 봐요!", preview: null, previewLocked: true }));
+  assert.equal(titleTime.title, "⏰ 20:30 방송 · 저녁 8시 반에 봐요!");
+
+  const dayOff = noticeAlertEmbed(notice({ id: 4104, title: "오늘은 휴방입니다", tags: ["휴방"], preview: null, previewLocked: true }));
+  assert.equal(dayOff.title, "😴 휴방 · 오늘은 휴방입니다");
+});
+
+test("제목이 아주 길어도 방송 시간이 앞에 남고 디스코드 한도를 넘지 않는다", () => {
+  const long = noticeAlertEmbed(notice({ id: 4105, title: "아주 긴 제목 ".repeat(60), preview: "20:00 방송" }));
+  assert.match(long.title, /^⏰ 20:00 방송 · /);
+  assert.ok(long.title.length <= LIMITS.title);
+  assertEmbedLimits(long);
 });
 
 test("본문을 못 읽은 글은 카페로 짧게 안내한다", () => {

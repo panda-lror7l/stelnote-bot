@@ -272,7 +272,7 @@ test("새 글도 생방 변화도 없으면 KV 쓰기·목록 조회 없이 끝�
   assert.equal(counts.put, 1);
   assert.equal(await base.get("state:last_watch", "json").then((v) => v.api), "ok");
   assert.equal(counts.list, 0);
-  assert.equal(counts.get, 5); // 색인 · ready · 두 스냅샷 · 마지막 확인
+  assert.equal(counts.get, 6); // 색인 · ready · 두 스냅샷 · 마지막 확인 · 시각 대기 목록
 
   const snapshot = await base.get("snap:notices", "json");
   assert.equal(snapshot.at, "2026-12-13T12:58:00.000Z");
@@ -299,6 +299,115 @@ test("10분 안에 다시 돌면 크론 생존 표시를 또 쓰지 않는다", 
   await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver: recorder() });
   assert.equal(counts.put, 0);
   assert.equal(counts.list, 0);
+});
+
+test("회원 전용 공지는 시각을 못 읽으면 보낸 뒤 대기하고, 일정이 올라오면 제목을 채워 넣는다", async () => {
+  const pendingNotice = () =>
+    notice({
+      id: 7001,
+      memberId: "lize",
+      memberName: "아카네 리제",
+      title: "오노ㅜ은",
+      preview: null,
+      previewLocked: true,
+      scheduleHint: null,
+    });
+  const kv = makeKV({
+    "sub:900:111": JSON.stringify(sub()),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["1001"] }),
+    "snap:live": JSON.stringify({ live: {} }),
+  });
+  const env = envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [pendingNotice(), notice({ id: "1001" })] }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+
+  let deliveredOptions = null;
+  const deliver = async ({ subscription, payload, ...rest }) => {
+    deliveredOptions = rest;
+    return { ok: true, status: 200, messageId: "msg-7001" };
+  };
+  const first = await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+  assert.equal(first.notices, 1);
+  assert.equal(deliveredOptions.wait, true, "메시지 id 를 받으려고 wait=true 로 보낸다");
+  const saved = await kv.get("state:pending_time", "json");
+  assert.equal(saved.items.length, 1);
+  assert.equal(saved.items[0].noticeId, "7001");
+  assert.deepEqual(saved.items[0].deliveries, [
+    { guildId: "900", channelId: "111", webhookId: "wh1", webhookToken: "tok1", messageId: "msg-7001" },
+  ]);
+
+  // 다음 크론에서 StelLight 오늘 일정(방송 시각)이 붙어 내려온다.
+  const patched = [];
+  const envLater = envWith(kv, {
+    "/api/notices": () =>
+      jsonResponse({
+        notices: [
+          { ...pendingNotice(), scheduleHint: "18:20 · 저챗 + 크랙 광고 방송 예정", broadcastTime: "18:20" },
+          notice({ id: "1001" }),
+        ],
+      }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+  const patch = async ({ delivery, payload }) => {
+    patched.push({ delivery, payload });
+    return { ok: true, status: 200 };
+  };
+  const second = await runWatch({
+    env: envLater,
+    fetchImpl: envLater.__fetch,
+    now: NOW + 2 * 60 * 1000,
+    deliver: recorder(),
+    patch,
+  });
+  assert.equal(second.notices, 0);
+  assert.equal(second.patched, 1);
+  assert.equal(patched.length, 1);
+  assert.equal(patched[0].delivery.messageId, "msg-7001");
+  assert.equal(patched[0].delivery.webhookId, "wh1");
+  assert.equal(patched[0].payload.embeds[0].title, "⏰ 18:20 방송 · 오노ㅜ은");
+  assert.match(patched[0].payload.embeds[0].description, /📅 오늘 일정 · 18:20/);
+  const cleared = await kv.get("state:pending_time", "json");
+  assert.deepEqual(cleared.items, []);
+});
+
+test("시각 없이 보낸 회원 전용 공지도 30분이 지나면 대기를 정리한다", async () => {
+  const pendingNotice = notice({ id: 7002, preview: null, previewLocked: true, scheduleHint: null });
+  const kv = makeKV({
+    "sub:900:111": JSON.stringify(sub()),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["7002"] }),
+    "snap:live": JSON.stringify({ live: {} }),
+    "state:pending_time": JSON.stringify({
+      items: [
+        {
+          noticeId: "7002",
+          memberId: "tabi",
+          createdAt: NOW - 31 * 60 * 1000,
+          deliveries: [{ guildId: "900", channelId: "111", webhookId: "wh1", webhookToken: "tok1", messageId: "msg-old" }],
+        },
+      ],
+    }),
+  });
+  const env = envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [pendingNotice] }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+  const patchCalls = [];
+  const result = await runWatch({
+    env,
+    fetchImpl: env.__fetch,
+    now: NOW,
+    deliver: recorder(),
+    patch: async (args) => {
+      patchCalls.push(args);
+      return { ok: true, status: 200 };
+    },
+  });
+  assert.equal(result.patched, 0);
+  assert.equal(patchCalls.length, 0);
+  assert.deepEqual((await kv.get("state:pending_time", "json")).items, []);
 });
 
 test("구독이 없으면 API 를 부르지 않고 끝난다", async () => {

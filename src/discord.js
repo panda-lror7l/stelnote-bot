@@ -193,14 +193,37 @@ export async function deleteWebhook({ webhookId, webhookToken, fetchImpl = fetch
   return { ok: response.ok, status: response.status };
 }
 
-/** 웹훅으로 알림을 쏩니다. */
-export async function executeWebhook({ webhookId, webhookToken, payload, fetchImpl = fetch }) {
-  const response = await fetchImpl(`${API_BASE}/webhooks/${webhookId}/${webhookToken}`, {
+/** 웹훅으로 알림을 쏩니다. wait=true 면 디스코드가 보낸 메시지(id 포함)를 돌려줍니다. */
+export async function executeWebhook({ webhookId, webhookToken, payload, fetchImpl = fetch, wait = false }) {
+  const response = await fetchImpl(`${API_BASE}/webhooks/${webhookId}/${webhookToken}${wait ? "?wait=true" : ""}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
   });
-  return { ok: response.ok, status: response.status };
+  let messageId = null;
+  if (wait && response && response.ok) {
+    try {
+      const body = await response.json();
+      if (body && body.id) messageId = String(body.id);
+    } catch {
+      messageId = null;
+    }
+  }
+  return { ok: Boolean(response && response.ok), status: response ? response.status : 0, messageId };
+}
+
+/** 웹훅으로 보낸 메시지를 고칩니다(방송 시간이 늦게 잡혔을 때 제목을 채워 넣는 용도). */
+export async function editWebhookMessage({ webhookId, webhookToken, messageId, payload, fetchImpl = fetch }) {
+  if (!webhookId || !webhookToken || !messageId) return { ok: false, status: 0 };
+  const response = await fetchImpl(
+    `${API_BASE}/webhooks/${webhookId}/${webhookToken}/messages/${messageId}`,
+    {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return { ok: Boolean(response && response.ok), status: response ? response.status : 0 };
 }
 
 /** 늦게 붙이는 답. 상호작용 토큰으로 부르므로 봇 토큰이 필요 없습니다. */

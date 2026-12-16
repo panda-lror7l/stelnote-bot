@@ -2,8 +2,9 @@
 // 무료 한도를 아끼려고, 구독이 없으면 스냅샷만 준비하고 곧바로 끝냅니다.
 
 import { getNotices, getStatus } from "./api.js";
-import { executeWebhook } from "./discord.js";
+import { editWebhookMessage, executeWebhook } from "./discord.js";
 import { liveAlertEmbed, noticeAlertEmbed } from "./embeds.js";
+import { noticeTimeLabel } from "./noticeTime.js";
 import {
   KEY,
   deleteSubscription,
@@ -19,6 +20,8 @@ const NOTICE_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 하루 넘은 글은 늦게라
 const LIVE_ALERT_MAX_AGE_MS = 2 * 60 * 60 * 1000; // 이미 두 시간 넘게 켜져 있던 방송은 조용히 기록만
 // 크론이 살아 있다는 표시(state:last_watch)는 이 간격으로만 씁니다 — 1분마다 쓰면 KV 쓰기 한도를 넘습니다.
 const LAST_WATCH_EVERY_MS = 10 * 60 * 1000;
+// 회원 전용 글은 StelLight 오늘 일정이 몇 분 뒤에 올라올 수 있어, 그동안 보낸 메시지 제목을 채워 넣으려고 기다립니다.
+const PENDING_TIME_TTL_MS = 30 * 60 * 1000;
 
 /** 크론이 마지막으로 확인한 시각을 남깁니다. 10분 안에 이미 적었으면 건너뜁니다. */
 export async function touchLastWatch(kv, { now = Date.now(), api = "ok", notices = 0, lives = 0 } = {}) {
@@ -110,16 +113,40 @@ export async function ensureSnapshot(env, { fetchImpl = fetch, now = Date.now() 
   return true;
 }
 
-async function defaultDeliver({ subscription, payload, fetchImpl }) {
+async function defaultDeliver({ subscription, payload, fetchImpl, wait = false }) {
   return executeWebhook({
     webhookId: subscription.webhookId,
     webhookToken: subscription.webhookToken,
     payload,
     fetchImpl,
+    wait,
   });
 }
 
-export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliver = defaultDeliver }) {
+/** 회원 전용 글인데 발송 시점에는 아직 방송 시각을 못 읽은 글인지. */
+export function needsTimeFollowUp(notice) {
+  if (!notice) return false;
+  if (noticeTimeLabel(notice)) return false;
+  // 본문 미리보기가 있는 공개 글에는 StelLight 일정 힌트가 붙지 않으니 기다리지 않습니다.
+  return notice.preview == null;
+}
+
+function normalizePending(raw) {
+  const items = raw && Array.isArray(raw.items) ? raw.items : [];
+  return items.filter((entry) => entry && entry.noticeId && Array.isArray(entry.deliveries));
+}
+
+async function defaultPatch({ delivery, payload, fetchImpl }) {
+  return editWebhookMessage({
+    webhookId: delivery.webhookId,
+    webhookToken: delivery.webhookToken,
+    messageId: delivery.messageId,
+    payload,
+    fetchImpl,
+  });
+}
+
+export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliver = defaultDeliver, patch = defaultPatch }) {
   const kv = env && env.STELNOTE_KV;
   if (!kv) return { skipped: "no-kv" };
 
@@ -166,38 +193,100 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
     return { seeded: true, notices: freshNotices.length, lives: starts.length };
   }
 
-  const result = { notices: 0, lives: 0, failed: 0, removed: 0 };
+  const result = { notices: 0, lives: 0, failed: 0, removed: 0, patched: 0 };
   const dead = new Set();
 
-  const deliverTo = async (subscription, payload) => {
+  // 회원 전용 공지가 나갈 때 시각을 못 읽었으면, StelLight 일정이 늦게라도 올라오는지 지켜봅니다.
+  // (이미 보낸 웹훅 메시지 제목을 PATCH 로 채워 넣습니다. 대기 글이 없으면 읽기 한 번, 쓰기는 없음)
+  let pending = normalizePending(await readSnapshot(kv, KEY.pendingTimes));
+  let pendingChanged = false;
+
+  const noticeById = new Map(
+    ((notices && notices.notices) || []).map((row) => [String(row.id), row])
+  );
+  if (pending.length) {
+    const kept = [];
+    for (const entry of pending) {
+      const updated = noticeById.get(String(entry.noticeId));
+      const readyToPatch = updated && noticeTimeLabel(updated);
+      if (!readyToPatch) {
+        if (Number(now) - Number(entry.createdAt || 0) > PENDING_TIME_TTL_MS) {
+          pendingChanged = true;
+          continue;
+        }
+        kept.push(entry);
+        continue;
+      }
+      const payload = { embeds: [noticeAlertEmbed(updated)] };
+      const stillWaiting = [];
+      for (const delivery of entry.deliveries) {
+        let response = null;
+        try {
+          response = await patch({ delivery, payload, fetchImpl });
+        } catch {
+          response = null;
+        }
+        if (response && response.ok) {
+          result.patched += 1;
+          continue;
+        }
+        const code = response ? response.status : 0;
+        // 메시지가 지워졌거나 웹훅이 사라진 경우는 다시 시도하지 않습니다.
+        if (code === 404 || code === 401 || code === 403) continue;
+        stillWaiting.push(delivery);
+      }
+      pendingChanged = true;
+      if (stillWaiting.length) kept.push({ ...entry, deliveries: stillWaiting });
+    }
+    pending = kept;
+  }
+
+  const deliverTo = async (subscription, payload, options = {}) => {
     const id = `${subscription.guildId}:${subscription.channelId}`;
-    if (dead.has(id)) return false;
+    if (dead.has(id)) return null;
     let response;
     try {
-      response = await deliver({ subscription, payload, fetchImpl });
+      response = await deliver({ subscription, payload, fetchImpl, ...options });
     } catch {
       result.failed += 1;
-      return false;
+      return null;
     }
-    if (response && response.ok) return true;
-    const status = response ? response.status : 0;
-    if (status === 404 || status === 401 || status === 403) {
+    if (response && response.ok) return response;
+    const code = response ? response.status : 0;
+    if (code === 404 || code === 401 || code === 403) {
       // 채널이 사라졌거나 웹훅이 지워졌습니다 — 구독을 정리합니다.
       dead.add(id);
       await deleteSubscription(kv, subscription.guildId, subscription.channelId).catch(() => {});
       result.removed += 1;
-      return false;
+      return null;
     }
     result.failed += 1;
-    return false;
+    return null;
   };
 
+  let pendingAdded = false;
   const ordered = freshNotices.slice().sort((a, b) => (a.timestampMs || 0) - (b.timestampMs || 0));
   for (const notice of ordered) {
     const payload = { embeds: [noticeAlertEmbed(notice)] };
     for (const subscription of subscriptions) {
       if (!matchesSubscription(subscription, notice)) continue;
-      if (await deliverTo(subscription, payload)) result.notices += 1;
+      const response = await deliverTo(subscription, payload, { wait: true });
+      if (!response) continue;
+      result.notices += 1;
+      if (!needsTimeFollowUp(notice) || !response.messageId) continue;
+      let entry = pending.find((row) => String(row.noticeId) === String(notice.id));
+      if (!entry) {
+        entry = { noticeId: String(notice.id), memberId: notice.memberId || null, createdAt: Number(now), deliveries: [] };
+        pending.push(entry);
+      }
+      entry.deliveries.push({
+        guildId: String(subscription.guildId),
+        channelId: String(subscription.channelId),
+        webhookId: subscription.webhookId,
+        webhookToken: subscription.webhookToken,
+        messageId: String(response.messageId),
+      });
+      pendingAdded = true;
     }
   }
 
@@ -210,6 +299,10 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
       if (subscription.memberId && subscription.memberId !== row.memberId) continue;
       if (await deliverTo(subscription, payload)) result.lives += 1;
     }
+  }
+
+  if (pendingChanged || pendingAdded) {
+    await writeSnapshot(kv, KEY.pendingTimes, { items: pending, at: new Date(now).toISOString() });
   }
 
   // 새 글이 없으면 본 글 목록도 그대로라 다시 쓰지 않습니다(KV 쓰기 한도).

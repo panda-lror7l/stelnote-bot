@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  extractBroadcastTime,
+  isDayOffText,
+  noticeBroadcastTime,
+  noticeTimeLabel,
+  noticeTitleWithTime,
+} from "../src/noticeTime.js";
+
+test("제목·미리보기·일정의 시각 표현을 24시간제로 읽는다", () => {
+  assert.equal(extractBroadcastTime("오늘 19시에 방송"), "19:00");
+  assert.equal(extractBroadcastTime("19시 30분 방송"), "19:30");
+  assert.equal(extractBroadcastTime("오후 8시 방송!"), "20:00");
+  assert.equal(extractBroadcastTime("저녁 9시 반에 봐요"), "21:30");
+  assert.equal(extractBroadcastTime("아침 8시 30분"), "08:30");
+  assert.equal(extractBroadcastTime("새벽 1시"), "01:00");
+  assert.equal(extractBroadcastTime("8시 반 방송"), "20:30");
+  assert.equal(extractBroadcastTime("20:00 방송"), "20:00");
+  assert.equal(extractBroadcastTime("09:30"), "09:30");
+  assert.equal(extractBroadcastTime("9:30 방송"), "21:30");
+  assert.equal(extractBroadcastTime("1시간 30분 걸려요"), null);
+  assert.equal(extractBroadcastTime("24시 방송"), null);
+  assert.equal(extractBroadcastTime("오늘은 아무래도"), null);
+  assert.equal(extractBroadcastTime(null), null);
+});
+
+test("여러 시각이 있으면 먼저 나온 시각을 쓴다", () => {
+  const text = "오후 9시에 방송 켤게요! 일정이 늦게 끝나서 10시에 올 수도 있어요";
+  assert.equal(extractBroadcastTime(text), "21:00");
+});
+
+test("휴방·결방 표현", () => {
+  assert.equal(isDayOffText("오늘은 휴방입니다"), true);
+  assert.equal(isDayOffText("류방 공지"), true);
+  assert.equal(isDayOffText("오늘은 쉽니다"), true);
+  assert.equal(isDayOffText("오늘은 쉬어 갑니다"), true);
+  assert.equal(isDayOffText("오늘 방송 9시"), false);
+});
+
+test("방송 시각은 API 값, 제목·미리보기·StelLight 일정 순으로 찾는다", () => {
+  assert.equal(noticeBroadcastTime({ broadcastTime: "18:20", title: "오후 9시 방송" }), "18:20");
+  assert.equal(noticeBroadcastTime({ title: "오후 9시 방송", preview: "저녁 8시" }), "21:00");
+  assert.equal(noticeBroadcastTime({ preview: "오후 9시에 방송 켤게요!" }), "21:00");
+  assert.equal(
+    noticeBroadcastTime({ preview: null, previewLocked: true, scheduleHint: "18:20 · 저챗 + 크랙 광고 방송 예정" }),
+    "18:20"
+  );
+  assert.equal(noticeBroadcastTime({ preview: null, previewLocked: true, scheduleHint: "오늘 휴방" }), null);
+});
+
+test("알림 제목 옆에 붙일 표시를 만든다", () => {
+  assert.equal(noticeTimeLabel({ title: "오늘 방송", preview: "오후 9시에 켤게요" }), "⏰ 21:00 방송");
+  assert.equal(noticeTimeLabel({ title: "오노ㅜ은", preview: null, previewLocked: true, scheduleHint: "18:20 · 저챗" }), "⏰ 18:20 방송");
+  assert.equal(noticeTimeLabel({ title: "오늘 19시 방송" }), "⏰ 19:00 방송");
+  assert.equal(noticeTimeLabel({ title: "오늘은 휴방입니다", tags: ["휴방"] }), "😴 휴방");
+  assert.equal(noticeTimeLabel({ title: "오늘은 쉽니다" }), "😴 휴방");
+  assert.equal(noticeTimeLabel({ title: "방송 결방 안내", tags: ["결방"] }), "🚫 결방");
+  assert.equal(noticeTimeLabel({ title: "오늘은 아무래도", preview: null, previewLocked: true, scheduleHint: null }), null);
+});
+
+test("제목 맨 앞에 시각을 붙이고 긴 제목은 256자 안에서 자른다", () => {
+  assert.equal(noticeTitleWithTime("오늘 방송!", { title: "오늘 방송!", preview: "오후 9시에 켤게요" }), "⏰ 21:00 방송 · 오늘 방송!");
+  assert.equal(noticeTitleWithTime("오늘 방송", { title: "오늘 방송" }), "오늘 방송");
+
+  const long = noticeTitleWithTime("제목 ".repeat(100), { title: "제목 ".repeat(100), preview: "20:00 방송" });
+  assert.ok(long.startsWith("⏰ 20:00 방송 · "));
+  assert.ok(long.length <= 256);
+  assert.ok(long.endsWith("…"));
+});
+
+test("발송 뒤 시각을 기다릴 글이면 알림 제목에 시각이 없다", () => {
+  assert.equal(noticeTimeLabel({ title: "오늘은 아무래도", preview: null, previewLocked: true, scheduleHint: null }), null);
+  assert.ok(noticeTimeLabel({ title: "오늘은 아무래도", preview: null, previewLocked: true, scheduleHint: "18:20 · 저챗" }));
+});

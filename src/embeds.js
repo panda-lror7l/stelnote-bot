@@ -11,6 +11,7 @@ import {
   memberName,
 } from "./config.js";
 import { clampLines, durationText, elapsedText, kstShort, numberText, timeAgo, timeFull, timeShort, toUnixSeconds, truncate } from "./format.js";
+import { noticeTitleWithTime } from "./noticeTime.js";
 import { normalizeTypes } from "./store.js";
 
 // /공지 설정 의 '종류' 선택지와 안내 문구
@@ -262,12 +263,13 @@ export function noticesEmbed(payload, { now = Date.now(), label = "" } = {}) {
   };
 }
 
-/** 새 카페 글이 올라왔을 때 웹훅으로 보내는 임베드. 작성 시각과 본문 앞부분을 같이 보여 줍니다. */
+/** 새 카페 글이 올라왔을 때 웹훅으로 보내는 임베드. 작성 시각과 본문 앞부분을 같이 보여 줍니다.
+ *  방송 예정 시각·휴방을 읽을 수 있으면 제목 맨 앞에 "⏰ 18:20 방송 · " 처럼 붙입니다. */
 export function noticeAlertEmbed(notice) {
   const member = findMember(notice.memberId);
   const embed = {
     author: { name: notice.memberName || memberName(notice.memberId) },
-    title: truncate(notice.title || "(제목 없음)", 240),
+    title: noticeTitleWithTime(notice.title, notice),
     url: notice.url,
     color: memberColor(notice.memberId),
     footer: { text: "스텔노트 카페 새 글 · 비공식 봇" },
