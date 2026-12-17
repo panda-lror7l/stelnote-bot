@@ -126,9 +126,23 @@ x-broadcast-secret: <BROADCAST_SECRET 과 같은 값>
 - `total` 은 실제로 보낼 곳(서버당 1채널), `channels` 는 구독이 걸린 전체 채널 수(중복 제외), `skipped` 는 서버당 1채널로 줄이면서 뺀 채널 수입니다.
 - `muted`/`mutedGuilds` 는 `수신: 받지 않기` 로 뺀 서버 수와 id 목록, `mentions` 는 멘션 종류별 대상 수입니다.
 - `perGuild` 는 서버(`guildId`)별 구독 채널 수입니다 — 개인 봇의 `/서버현황` 이 서버마다 ✅ N개 채널 / ❌ 미설정을 표시하는 데 씁니다.
+- `dryRun: true` 응답에는 `guildMentions` 가 더 붙습니다 — 서버별 멘션 설정을 `/서버현황` 이 한 줄로 보여 주려고 내려 줍니다.
 - `BROADCAST_SECRET` 시크릿이 없으면 503, 헤더가 틀리면 401 입니다(실수로 열린 문을 만들지 않습니다).
 - 웹훅은 **순서대로 50ms 간격**으로 보내고, 한 채널이 실패해도 나머지는 그대로 보낸 뒤 `failed` 에 세어 돌려줍니다. 같은 웹훅이 두 번 들어 있어도 한 번만 보냅니다.
 - `dryRun: true` 는 몇 곳에 갈지 세기만 하고 아무 데도 보내지 않습니다.
+
+```
+-> "guildMentions": {
+     "1546731361757569125": {
+       "notice": [ { "channelId": "…", "mentionType": "role", "mentionRoleId": "…", "mentionRoleName": "공지 알림" } ],
+       "broadcast": { "mentionType": "here", "mentionRoleId": "", "mentionRoleName": "" },
+       "muted": false
+     }
+   }
+```
+
+- `guildMentions[guildId].notice` 는 그 서버에서 카페·생방 알림을 받는 채널별 멘션(`mentionType` 은 `none`·`everyone`·`here`·`owner`·`role`), `broadcast` 는 `/모든서버공지` 가 실제로 ping 할 대상(고른 값, 처음이면 서버장), `muted` 는 `수신: 받지 않기` 여부입니다.
+- 역할 멘션은 설정할 때 `mentionRoleName` 도 함께 저장합니다(다른 서버에서 역할 id 만으로는 이름을 알 수 없어서). 예전 설정처럼 이름이 비어 있으면 봇 토큰으로 `GET /guilds/{id}/roles` 를 한 번 불러 채우고, 실패하면 이름만 빈 값으로 돌려줍니다.
 - 개인 봇 쪽은 `STELNOTE_BOT` 서비스 바인딩으로 부릅니다(같은 계정의 workers.dev 주소를 직접 부르면 Cloudflare 가 1042 로 막습니다).
 
 ## 📡 데이터

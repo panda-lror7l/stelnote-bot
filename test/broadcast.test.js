@@ -649,3 +649,164 @@ test("mentionPayload — 값이 없으면 null 로 임베드만 남긴다", () =
     allowed_mentions: { users: ["42"] },
   });
 });
+
+// ---------- /서버현황 — 서버별 멘션 설정(guildMentions) ----------
+
+/** mentionType 이 들어간 구독 색인 — subsIndex 는 멘션 값을 넣지 않는다. */
+function mentionSubsIndex(rows) {
+  return JSON.stringify({
+    subscriptions: rows.map((row) => ({
+      guildId: row.guildId,
+      channelId: row.channelId,
+      webhookId: row.webhookId,
+      webhookToken: row.webhookToken,
+      memberId: null,
+      importantOnly: false,
+      types: "all",
+      mentionType: row.mentionType,
+      mentionRoleId: row.mentionRoleId || "",
+      mentionRoleName: row.mentionRoleName || "",
+      mentionOwnerId: row.mentionOwnerId || "",
+      createdAt: "2026-12-13T00:00:00.000Z",
+    })),
+    at: "2026-12-13T00:00:00.000Z",
+  });
+}
+
+test("dryRun 은 서버별 멘션 설정(guildMentions)을 함께 돌려준다 — 알림 채널 · 봇 공지 · 받지 않기", async () => {
+  const fetchImpl = makeFetch({ "discord.com": jsonResponse({}, 204) });
+  const response = await handleBroadcast({
+    request: makeRequest({ content: "미리보기", dryRun: true }),
+    env: {
+      BROADCAST_SECRET: SECRET,
+      STELNOTE_KV: makeKV({
+        "subs:all": mentionSubsIndex([
+          { guildId: "1", channelId: "11", webhookId: "a", webhookToken: "t1", mentionType: "everyone" },
+          {
+            guildId: "1",
+            channelId: "12",
+            webhookId: "b",
+            webhookToken: "t2",
+            mentionType: "role",
+            mentionRoleId: "555",
+            mentionRoleName: "스텔 알림",
+          },
+          { guildId: "2", channelId: "21", webhookId: "c", webhookToken: "t3" },
+          { guildId: "3", channelId: "31", webhookId: "d", webhookToken: "t4", mentionType: "here" },
+        ]),
+        "broadcast_channel:1": JSON.stringify({
+          guildId: "1",
+          enabled: true,
+          channelId: "99",
+          webhookId: "desig",
+          webhookToken: "td",
+          mentionType: "here",
+          updatedAt: "2026-12-16T00:00:00.000Z",
+        }),
+        "broadcast_channel:3": JSON.stringify({ guildId: "3", enabled: false, updatedAt: "2026-12-16T00:00:00.000Z" }),
+      }),
+    },
+    fetchImpl,
+    sleepImpl: noSleep,
+  });
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.deepEqual(
+    body.guildMentions["1"].notice.map((row) => [row.channelId, row.mentionType, row.mentionRoleName]),
+    [
+      ["11", "everyone", ""],
+      ["12", "role", "스텔 알림"],
+    ],
+    "알림 채널마다 멘션을 따로 돌려준다(역할 이름 포함)"
+  );
+  assert.equal(body.guildMentions["1"].broadcast.mentionType, "here", "공지 전용 채널에서 고른 멘션");
+  assert.equal(body.guildMentions["1"].muted, false);
+  assert.equal(body.guildMentions["2"].notice[0].mentionType, "none", "멘션을 고르지 않은 알림 채널은 없음");
+  assert.equal(body.guildMentions["2"].broadcast.mentionType, "owner", "봇 공지를 한 번도 안 정한 서버는 서버장");
+  assert.equal(body.guildMentions["3"].muted, true, "'받지 않기'를 고른 서버");
+  assert.equal(fetchImpl.calls.length, 0, "역할 이름을 이미 알고 있으면 디스코드를 부르지 않는다");
+});
+
+test("역할 이름을 저장해 두지 못했으면 봇 토큰으로 한 번 조회해 채운다", async () => {
+  const fetchImpl = makeFetch({
+    "discord.com/api/v10/guilds/4/roles": jsonResponse([
+      { id: "555", name: "공지 알림" },
+      { id: "556", name: "잡담" },
+    ]),
+    "discord.com": jsonResponse({}, 204),
+  });
+  const response = await handleBroadcast({
+    request: makeRequest({ content: "미리보기", dryRun: true }),
+    env: {
+      BROADCAST_SECRET: SECRET,
+      DISCORD_BOT_TOKEN: "bot-token",
+      STELNOTE_KV: makeKV({
+        "subs:all": mentionSubsIndex([
+          { guildId: "4", channelId: "41", webhookId: "a", webhookToken: "t1", mentionType: "role", mentionRoleId: "555" },
+        ]),
+      }),
+    },
+    fetchImpl,
+    sleepImpl: noSleep,
+  });
+  const body = await response.json();
+  assert.equal(body.guildMentions["4"].notice[0].mentionRoleName, "공지 알림", "역할 id 대신 이름을 채운다");
+  assert.equal(fetchImpl.calls.filter((call) => call.url.includes("/guilds/4/roles")).length, 1);
+});
+
+test("역할 조회가 실패해도 멘션 설정은 그대로 돌려준다(이름만 빈 값)", async () => {
+  const fetchImpl = makeFetch({
+    "discord.com/api/v10/guilds/5/roles": jsonResponse({ message: "Missing Access" }, 403),
+  });
+  const response = await handleBroadcast({
+    request: makeRequest({ content: "미리보기", dryRun: true }),
+    env: {
+      BROADCAST_SECRET: SECRET,
+      DISCORD_BOT_TOKEN: "bot-token",
+      STELNOTE_KV: makeKV({
+        "subs:all": mentionSubsIndex([
+          { guildId: "5", channelId: "51", webhookId: "a", webhookToken: "t1", mentionType: "role", mentionRoleId: "999" },
+        ]),
+      }),
+    },
+    fetchImpl,
+    sleepImpl: noSleep,
+  });
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.guildMentions["5"].notice[0].mentionType, "role");
+  assert.equal(body.guildMentions["5"].notice[0].mentionRoleId, "999");
+  assert.equal(body.guildMentions["5"].notice[0].mentionRoleName, "");
+});
+
+test("저장할 때 역할 이름도 함께 남긴다 — saveSubscription·saveBroadcastChannel", async () => {
+  const { saveSubscription, saveBroadcastChannel, getSubscription, getBroadcastChannel } = await import("../src/store.js");
+  const kv = makeKV({ "subs:all": subsIndex([]) });
+  await saveSubscription(kv, {
+    guildId: "1",
+    channelId: "11",
+    webhookId: "a",
+    webhookToken: "t",
+    mentionType: "role",
+    mentionRoleId: "555",
+    mentionRoleName: "스텔 알림",
+  });
+  const sub = await getSubscription(kv, "1", "11");
+  assert.equal(sub.mentionRoleName, "스텔 알림");
+
+  await saveBroadcastChannel(kv, {
+    guildId: "1",
+    channelId: "99",
+    webhookId: "w",
+    webhookToken: "t",
+    mentionType: "role",
+    mentionRoleId: "556",
+    mentionRoleName: "공지 알림",
+  });
+  const state = await getBroadcastChannel(kv, "1");
+  assert.equal(state.mentionRoleName, "공지 알림");
+
+  await saveBroadcastChannel(kv, { guildId: "1", channelId: "99", webhookId: "w", webhookToken: "t", mentionType: "everyone" });
+  const everyone = await getBroadcastChannel(kv, "1");
+  assert.equal(everyone.mentionRoleName, "", "역할 멘션이 아니면 이름을 비운다");
+});

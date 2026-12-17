@@ -14,7 +14,7 @@
 import { LOGO_URL, WEBHOOK_NAME } from "./config.js";
 import { broadcastEmbed } from "./embeds.js";
 import { API_BASE, executeWebhook } from "./discord.js";
-import { listAllSubscriptions, listBroadcastStates } from "./store.js";
+import { listAllSubscriptions, listBroadcastStates, normalizeMentionType } from "./store.js";
 
 export const BROADCAST_PATH = "/api/broadcast";
 export const DEFAULT_TITLE = "📢 스텔노트 알림 봇 안내";
@@ -65,6 +65,11 @@ export function uniqueTargets(subscriptions) {
       channelId: sub.channelId ? String(sub.channelId) : "",
       webhookId: String(sub.webhookId),
       webhookToken: String(sub.webhookToken),
+      // 멘션 설정은 보내기에는 안 쓰지만 `/서버현황` 이 채널별로 보여 줍니다.
+      mentionType: sub.mentionType,
+      mentionRoleId: sub.mentionRoleId ? String(sub.mentionRoleId) : "",
+      mentionRoleName: sub.mentionRoleName ? String(sub.mentionRoleName) : "",
+      mentionOwnerId: sub.mentionOwnerId ? String(sub.mentionOwnerId) : "",
       createdAt: sub.createdAt ? String(sub.createdAt) : "",
     });
   }
@@ -136,6 +141,7 @@ export function onePerGuild(targets, designated = {}, muted = new Set()) {
       webhookToken: String(row.webhookToken),
       mentionType: row.mentionType,
       mentionRoleId: row.mentionRoleId || "",
+      mentionRoleName: row.mentionRoleName || "",
       mentionOwnerId: row.mentionOwnerId || "",
       createdAt: String(row.createdAt || row.updatedAt || ""),
     });
@@ -168,6 +174,108 @@ export function mentionPayload({ mentionType, mentionRoleId, mentionOwnerId } = 
 export function effectiveMentionType(target) {
   if (!target || target.mentionType === undefined || target.mentionType === null) return "owner";
   return target.mentionType;
+}
+
+/**
+ * `/서버현황` 이 서버별 멘션 설정을 한눈에 보여 줄 수 있게 서버마다 요약을 만듭니다.
+ *   notice    그 서버에서 알림(카페 · 생방)을 받는 채널들의 멘션 — 채널마다 다를 수 있습니다
+ *   broadcast `/모든서버공지` 가 실제로 ping 할 멘션(고른 값, 처음이면 서버장)
+ *   muted     `/봇 공지받기` 로 '받지 않기'를 고른 서버
+ * 역할 id 만 있고 이름을 모르면 mentionRoleName 은 "" — 부른 쪽이 "역할" 로 줄여 보여 줍니다.
+ * @returns {Object<string, {notice: Array<object>, broadcast: object|null, muted: boolean}>}
+ */
+export function guildMentionsOverview({ subscriptions = [], targets = [], muted = new Set(), designated = {} } = {}) {
+  const out = {};
+  const configured = designated instanceof Map ? Object.fromEntries(designated) : designated && typeof designated === "object" ? designated : {};
+  const ensure = (guildId) => {
+    const id = String(guildId || "");
+    if (!id) return null;
+    if (!out[id]) out[id] = { notice: [], broadcast: null, muted: false };
+    return out[id];
+  };
+  const roleName = (row) => (row && row.mentionType === "role" ? String(row.mentionRoleName || "").slice(0, 100) : "");
+
+  for (const sub of Array.isArray(subscriptions) ? subscriptions : []) {
+    const row = ensure(sub && sub.guildId);
+    if (!row || !String((sub && sub.channelId) || "")) continue;
+    // 알림(카페·생방)은 멘션을 고르지 않은 예전 설정이 '없음' 이라 watch.js 와 같은 기본값을 씁니다.
+    const mentionType = normalizeMentionType(sub.mentionType);
+    row.notice.push({
+      channelId: String(sub.channelId),
+      mentionType,
+      mentionRoleId: mentionType === "role" ? String(sub.mentionRoleId || "") : "",
+      mentionRoleName: roleName({ ...sub, mentionType }),
+    });
+  }
+  for (const target of Array.isArray(targets) ? targets : []) {
+    const row = ensure(target && target.guildId);
+    if (!row) continue;
+    const mentionType = effectiveMentionType(target);
+    row.broadcast = {
+      mentionType,
+      mentionRoleId: mentionType === "role" ? String(target.mentionRoleId || "") : "",
+      mentionRoleName: roleName({ ...target, mentionType }),
+      // `/봇 공지받기` 로 직접 정한 서버인지 — 안 정한 서버는 기본값(서버장)이 적용될 뿐입니다.
+      custom: Boolean(configured[String(target.guildId)]),
+    };
+  }
+  for (const guildId of guildSet(muted)) {
+    const row = ensure(guildId);
+    if (row) row.muted = true;
+  }
+  for (const row of Object.values(out)) {
+    row.notice.sort((a, b) => compareChannelId(a.channelId, b.channelId));
+  }
+  return out;
+}
+
+/**
+ * 역할 이름을 저장해 두지 못한 예전 설정은 봇 토큰으로 한 번씩 조회해 채웁니다.
+ * 실패하거나 토큰이 없으면 그대로 두고, 화면에서는 "역할" 로 보입니다.
+ */
+async function fillMentionRoleNames(overview, { env, fetchImpl, timeoutMs = 1500 }) {
+  const token = String((env && env.DISCORD_BOT_TOKEN) || "").trim();
+  if (!token) return overview;
+  const needs = new Map(); // guildId -> Set(roleId)
+  const collect = (guildId, items) => {
+    for (const item of items) {
+      if (!item || item.mentionType !== "role" || item.mentionRoleName || !item.mentionRoleId) continue;
+      if (!needs.has(guildId)) needs.set(guildId, new Set());
+      needs.get(guildId).add(item.mentionRoleId);
+    }
+  };
+  for (const [guildId, row] of Object.entries(overview)) collect(guildId, [...row.notice, row.broadcast]);
+
+  for (const [guildId, roleIds] of needs) {
+    let roles = null;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => {
+      try {
+        controller.abort();
+      } catch {
+        // 이미 끝났으면 그냥 넘어간다.
+      }
+    }, timeoutMs) : null;
+    try {
+      const res = await fetchImpl(`${API_BASE}/guilds/${guildId}/roles`, {
+        headers: { authorization: `Bot ${token}` },
+        signal: controller ? controller.signal : undefined,
+      });
+      if (res && res.ok) roles = await res.json();
+    } catch {
+      roles = null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    if (!Array.isArray(roles)) continue;
+    const names = new Map(roles.map((role) => [String(role && role.id), String((role && role.name) || "").slice(0, 100)]));
+    const row = overview[guildId];
+    for (const item of [...row.notice, row.broadcast]) {
+      if (!item || item.mentionType !== "role" || item.mentionRoleName) continue;
+      if (roleIds.has(item.mentionRoleId) && names.get(item.mentionRoleId)) item.mentionRoleName = names.get(item.mentionRoleId);
+    }
+  }
+  return overview;
 }
 
 /** 서버장 id — `/봇 공지받기` 때 저장해 두고, 없으면 봇 토큰으로 한 번 조회합니다. */
@@ -291,6 +399,11 @@ export async function handleBroadcast({
   }, {});
 
   if (body.dryRun === true) {
+    // /서버현황 이 서버별 멘션 설정을 보여 줄 수 있게 요약도 함께 돌려줍니다.
+    const guildMentions = await fillMentionRoleNames(
+      guildMentionsOverview({ subscriptions: subscribed, targets, muted, designated }),
+      { env, fetchImpl }
+    );
     return json({
       ok: true,
       dryRun: true,
@@ -299,6 +412,7 @@ export async function handleBroadcast({
       channels,
       skipped,
       perGuild,
+      guildMentions,
       muted: mutedGuilds.length,
       mutedGuilds,
       mentions: mentionCount,

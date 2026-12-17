@@ -45,6 +45,16 @@ const CHANNEL_TYPE_NAME = { 0: "텍스트", 5: "공지", 2: "음성", 4: "카테
 
 const memberChoices = (list) => list.map((member) => ({ name: member.name, value: member.id }));
 
+/**
+ * 상호작용 resolved 에 실려 온 역할 이름 — 없으면 "".
+ * `/서버현황` 이 다른 서버에 역할 id 대신 이름을 보여 줄 수 있게 저장해 둔다.
+ */
+function resolvedRoleName(resolved, roleId) {
+  if (!roleId || !resolved || !resolved.roles) return "";
+  const role = resolved.roles[roleId];
+  return role && role.name ? String(role.name).slice(0, 100) : "";
+}
+
 /** `/봇 공지받기` 의 `수신` 선택지. */
 export const RECEIVE_CHOICES = [
   { name: "받기", value: "on" },
@@ -347,6 +357,8 @@ function setupNotice({ env, kv, interaction, fetchImpl, now, guildId, options, r
         if (mentionType === "role" && !mentionRoleId) {
           return { embeds: [errorEmbed("`멘션: 원하는 역할` 을 고르면 ping 할 `역할` 도 함께 골라 주세요.")] };
         }
+        const mentionRoleName =
+          mentionType === "role" ? resolvedRoleName(resolved, mentionRoleId) || (previous && previous.mentionRoleName) || "" : "";
         const mentionOwnerId = mentionType === "owner" ? await fetchGuildOwnerId({ guildId, env, fetchImpl }) : "";
 
         if (previous && previous.webhookId && previous.webhookToken) {
@@ -403,6 +415,7 @@ function setupNotice({ env, kv, interaction, fetchImpl, now, guildId, options, r
           types,
           mentionType,
           mentionRoleId,
+          mentionRoleName,
           mentionOwnerId,
           createdAt: new Date(now).toISOString(),
         });
@@ -417,6 +430,7 @@ function setupNotice({ env, kv, interaction, fetchImpl, now, guildId, options, r
             webhookToken: webhook.token,
             mentionType: designated.mentionType,
             mentionRoleId: designated.mentionRoleId,
+            mentionRoleName: designated.mentionRoleName,
             mentionOwnerId: designated.mentionOwnerId,
             updatedAt: new Date(now).toISOString(),
           });
@@ -571,6 +585,8 @@ function setupBroadcastChannel({ env, kv, interaction, fetchImpl, now, guildId, 
         if (mentionType === "role" && !mentionRoleId) {
           return { embeds: [errorEmbed("`멘션: 원하는 역할` 을 고르면 ping 할 `역할` 도 함께 골라 주세요.")] };
         }
+        const mentionRoleName =
+          mentionType === "role" ? resolvedRoleName(resolved, mentionRoleId) || (previous && previous.mentionRoleName) || "" : "";
         const mentionOwnerId = mentionType === "owner" ? await fetchGuildOwnerId({ guildId, env, fetchImpl }) : "";
 
         // 이 채널에 이미 있는 '스텔노트 알림' 웹훅을 먼저 찾아본다(있으면 새로 만들지 않는다).
@@ -620,6 +636,7 @@ function setupBroadcastChannel({ env, kv, interaction, fetchImpl, now, guildId, 
           webhookToken: webhook.token,
           mentionType,
           mentionRoleId,
+          mentionRoleName,
           mentionOwnerId,
           updatedAt: new Date(now).toISOString(),
         });

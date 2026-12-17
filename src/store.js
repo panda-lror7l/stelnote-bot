@@ -83,10 +83,15 @@ export async function saveSubscription(kv, subscription) {
     types: normalizeTypes(subscription.types),
     mentionType: normalizeMentionType(subscription.mentionType),
     mentionRoleId: "",
+    mentionRoleName: "",
     mentionOwnerId: "",
     createdAt: subscription.createdAt || new Date().toISOString(),
   };
-  if (record.mentionType === "role" && subscription.mentionRoleId) record.mentionRoleId = String(subscription.mentionRoleId);
+  if (record.mentionType === "role" && subscription.mentionRoleId) {
+    record.mentionRoleId = String(subscription.mentionRoleId);
+    // `/서버현황` 이 다른 서버에 역할 이름을 보여 줄 수 있게 이름도 함께 둡니다(id 만으로는 읽을 수 없어서).
+    record.mentionRoleName = String(subscription.mentionRoleName || "").slice(0, 100);
+  }
   if (record.mentionType === "owner" && subscription.mentionOwnerId) record.mentionOwnerId = String(subscription.mentionOwnerId);
   await kv.put(subscriptionKey(record.guildId, record.channelId), JSON.stringify(record));
   const current = await readSubscriptionIndex(kv);
@@ -153,7 +158,18 @@ function broadcastRow(raw, fallbackGuildId = "") {
   if (!guildId) return null;
   const updatedAt = String(raw.updatedAt || raw.createdAt || "");
   if (raw.enabled === false) {
-    return { guildId, enabled: false, channelId: "", webhookId: "", webhookToken: "", mentionType: "none", mentionRoleId: "", mentionOwnerId: "", updatedAt };
+    return {
+      guildId,
+      enabled: false,
+      channelId: "",
+      webhookId: "",
+      webhookToken: "",
+      mentionType: "none",
+      mentionRoleId: "",
+      mentionRoleName: "",
+      mentionOwnerId: "",
+      updatedAt,
+    };
   }
   const channelId = String(raw.channelId || "");
   const webhookId = String(raw.webhookId || "");
@@ -169,6 +185,7 @@ function broadcastRow(raw, fallbackGuildId = "") {
     webhookToken,
     mentionType: hasMention ? normalizeMentionType(raw.mentionType) : undefined,
     mentionRoleId: String(raw.mentionRoleId || ""),
+    mentionRoleName: String(raw.mentionRoleName || ""),
     mentionOwnerId: String(raw.mentionOwnerId || ""),
     updatedAt,
   };
@@ -203,6 +220,7 @@ export async function saveBroadcastChannel(kv, record) {
     if (record.mentionType !== undefined && record.mentionType !== null) {
       row.mentionType = normalizeMentionType(record.mentionType);
       row.mentionRoleId = row.mentionType === "role" ? String(record.mentionRoleId || "") : "";
+      row.mentionRoleName = row.mentionType === "role" ? String(record.mentionRoleName || "").slice(0, 100) : "";
       row.mentionOwnerId = row.mentionType === "owner" ? String(record.mentionOwnerId || "") : "";
     }
   }
