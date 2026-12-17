@@ -262,13 +262,24 @@ export function noticesEmbed(payload, { now = Date.now(), label = "" } = {}) {
   };
 }
 
+/** 제목 맨 앞에 붙일 멤버 이름. 모바일·PC 푸시 배너에는 author 가 안 보여서 제목에도 이름을 둡니다.
+ *  이름을 알 수 없는 예외 글에는 억지로 "알 수 없는 멤버" 나 id 를 붙이지 않습니다. */
+function noticeMemberLabel(notice) {
+  const given = typeof notice.memberName === "string" ? notice.memberName.trim() : "";
+  if (given) return given;
+  const member = findMember(notice.memberId);
+  return member ? member.name : "";
+}
+
 /** 새 카페 글이 올라왔을 때 웹훅으로 보내는 임베드. 작성 시각과 본문 앞부분을 같이 보여 줍니다.
- *  멤버 이름은 author 에 이미 있어 게시판 필드를 두지 않고, 시각은 임베드 옆 표시와 겹치지 않게 상대 시각 한 줄만 씁니다.
- *  방송 예정 시각·휴방을 읽을 수 있으면 제목 맨 앞에 "⏰ 18:20 방송 · " 처럼 붙입니다. */
+ *  게시판 필드는 두지 않고, 시각은 임베드 옆 표시와 겹치지 않게 상대 시각 한 줄만 씁니다.
+ *  제목은 "아오쿠모 린 · ⏰ 18:20 방송 · 공지 제목" 처럼 멤버 이름과 방송 예정 시각·휴방을 앞에 둡니다.
+ *  author 는 멤버 프로필 이미지를 보여 주려고 이름을 그대로 남겨 둡니다. */
 export function noticeAlertEmbed(notice) {
+  const memberLabel = noticeMemberLabel(notice);
   const embed = {
-    author: { name: notice.memberName || memberName(notice.memberId) },
-    title: noticeTitleWithTime(notice.title, notice),
+    author: { name: truncate(memberLabel || memberName(notice.memberId), 256) || "알 수 없는 멤버" },
+    title: noticeTitleWithTime(notice.title, notice, memberLabel),
     url: notice.url,
     color: memberColor(notice.memberId),
     footer: { text: "스텔노트 · 비공식" },

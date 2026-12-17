@@ -229,17 +229,41 @@ test("카페 알림은 상대 시각과 본문 앞부분만 간결하게 보여 
   assert.equal(embed.timestamp, undefined);
   assert.equal(embed.fields, undefined);
   assert.equal(embed.footer.text, "스텔노트 · 비공식");
-  assert.equal(embed.title, "⏰ 21:00 방송 · 오늘 방송!");
+  assert.equal(embed.title, "아라하시 타비 · ⏰ 21:00 방송 · 오늘 방송!");
   // 긴 KST 날짜 표기는 더 이상 쓰지 않는다.
   assert.doesNotMatch(embed.description, /KST/);
   assert.doesNotMatch(embed.description, /12월 13일/);
 });
 
-test("카페 알림은 멤버 이름을 author 에만 두고 게시판 필드를 붙이지 않는다", () => {
+test("카페 알림은 제목 맨 앞과 author 에 멤버 이름을 두고 게시판 필드를 붙이지 않는다", () => {
   const embed = noticeAlertEmbed(notice({ id: 4010, memberId: "rin", memberName: "아오쿠모 린", menuName: "⭐│린" }));
   assert.equal(embed.author.name, "아오쿠모 린");
+  // 푸시 배너에는 author 가 안 보여서 제목에도 이름을 둡니다.
+  assert.equal(embed.title, "아오쿠모 린 · 공지");
   assert.equal(embed.fields, undefined);
   assert.doesNotMatch(JSON.stringify(embed), /게시판|⭐│린/);
+});
+
+test("멤버 이름을 모르는 예외 글은 제목에 억지 이름을 붙이지 않는다", () => {
+  const unknown = noticeAlertEmbed(notice({ id: 4011, memberId: "nobody-999", memberName: "", title: "공지" }));
+  assert.equal(unknown.title, "공지");
+  // author 는 예전처럼 값이 없으면 id 를 그대로 보여 줍니다(이번 패치는 제목만).
+  assert.equal(unknown.author.name, "nobody-999");
+
+  // 이름이 비어 있어도 아는 멤버 id 면 config 에서 이름을 채웁니다.
+  const viaId = noticeAlertEmbed(notice({ id: 4012, memberId: "rin", memberName: "", title: "공지" }));
+  assert.equal(viaId.title, "아오쿠모 린 · 공지");
+
+  const blank = noticeAlertEmbed(notice({ id: 4013, memberName: "   ", title: "공지" }));
+  assert.equal(blank.title, "아라하시 타비 · 공지");
+});
+
+test("멤버 이름이 아주 길어도 제목이 256자를 넘지 않는다", () => {
+  const embed = noticeAlertEmbed(
+    notice({ id: 4014, title: "긴 이름", memberName: "아주긴이름".repeat(80), broadcastTime: "19:00" })
+  );
+  assertEmbedLimits(embed);
+  assert.ok(embed.title.length <= LIMITS.title);
 });
 
 test("공지 알림 제목 앞에 방송 시각·휴방을 붙인다", () => {
@@ -253,19 +277,19 @@ test("공지 알림 제목 앞에 방송 시각·휴방을 붙인다", () => {
       broadcastTime: "18:20",
     })
   );
-  assert.equal(locked.title, "⏰ 18:20 방송 · 오노ㅜ은");
+  assert.equal(locked.title, "아라하시 타비 · ⏰ 18:20 방송 · 오노ㅜ은");
 
   // API 에 broadcastTime 이 없어도 StelLight 일정 힌트에서 읽는다.
   const viaHint = noticeAlertEmbed(
     notice({ id: 4102, title: "오늘 방송", preview: null, previewLocked: true, scheduleHint: "18:20 · 저챗" })
   );
-  assert.equal(viaHint.title, "⏰ 18:20 방송 · 오늘 방송");
+  assert.equal(viaHint.title, "아라하시 타비 · ⏰ 18:20 방송 · 오늘 방송");
 
   const titleTime = noticeAlertEmbed(notice({ id: 4103, title: "저녁 8시 반에 봐요!", preview: null, previewLocked: true }));
-  assert.equal(titleTime.title, "⏰ 20:30 방송 · 저녁 8시 반에 봐요!");
+  assert.equal(titleTime.title, "아라하시 타비 · ⏰ 20:30 방송 · 저녁 8시 반에 봐요!");
 
   const dayOff = noticeAlertEmbed(notice({ id: 4104, title: "오늘은 휴방입니다", tags: ["휴방"], preview: null, previewLocked: true }));
-  assert.equal(dayOff.title, "😴 오늘 휴방 · 오늘은 휴방입니다");
+  assert.equal(dayOff.title, "아라하시 타비 · 😴 오늘 휴방 · 오늘은 휴방입니다");
 
   const rin = noticeAlertEmbed(
     notice({
@@ -279,12 +303,12 @@ test("공지 알림 제목 앞에 방송 시각·휴방을 붙인다", () => {
       dayOffLabel: "18~20일 휴방",
     })
   );
-  assert.equal(rin.title, "⏰ 19:00 방송 · 😴 18~20일 휴방 · 오늘 방송!");
+  assert.equal(rin.title, "아오쿠모 린 · ⏰ 19:00 방송 · 😴 18~20일 휴방 · 오늘 방송!");
 });
 
-test("제목이 아주 길어도 방송 시간이 앞에 남고 디스코드 한도를 넘지 않는다", () => {
+test("제목이 아주 길어도 멤버 이름·방송 시간이 앞에 남고 디스코드 한도를 넘지 않는다", () => {
   const long = noticeAlertEmbed(notice({ id: 4105, title: "아주 긴 제목 ".repeat(60), preview: "20:00 방송" }));
-  assert.match(long.title, /^⏰ 20:00 방송 · /);
+  assert.match(long.title, /^아라하시 타비 · ⏰ 20:00 방송 · /);
   assert.ok(long.title.length <= LIMITS.title);
   assertEmbedLimits(long);
 });

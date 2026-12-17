@@ -366,7 +366,7 @@ test("회원 전용 공지는 시각을 못 읽으면 보낸 뒤 대기하고, �
   assert.equal(patched.length, 1);
   assert.equal(patched[0].delivery.messageId, "msg-7001");
   assert.equal(patched[0].delivery.webhookId, "wh1");
-  assert.equal(patched[0].payload.embeds[0].title, "⏰ 18:20 방송 · 오노ㅜ은");
+  assert.equal(patched[0].payload.embeds[0].title, "아카네 리제 · ⏰ 18:20 방송 · 오노ㅜ은");
   assert.match(patched[0].payload.embeds[0].description, /📅 오늘 일정 · 18:20/);
   const cleared = await kv.get("state:pending_time", "json");
   assert.deepEqual(cleared.items, []);

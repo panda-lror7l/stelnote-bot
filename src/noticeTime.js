@@ -133,13 +133,19 @@ export function noticeTimeLabel(notice) {
 }
 
 /**
- * 공지 제목이 길어도 방송 시간이 잘리지 않게 제목 맨 앞에 붙입니다.
- * 예: "⏰ 18:20 방송 · 오노ㅜ은" (전체 256자 이내)
+ * 공지 제목이 길어도 방송 시간·멤버 이름이 잘리지 않게 제목 맨 앞에 붙입니다.
+ * 예: "아오쿠모 린 · ⏰ 18:20 방송 · 오노ㅜ은" (전체 256자 이내)
+ * memberLabel 이 비면 예전처럼 시각 표시만 앞에 둡니다.
  */
-export function noticeTitleWithTime(noticeTitle, notice) {
+export function noticeTitleWithTime(noticeTitle, notice, memberLabel = "") {
   const base = String(noticeTitle || "(제목 없음)");
+  const name = typeof memberLabel === "string" ? memberLabel.trim() : "";
   const label = noticeTimeLabel(notice);
-  if (!label) return truncate(base, 240);
-  const prefix = `${label} · `;
+  const parts = [name, label].filter(Boolean);
+  if (!parts.length) return truncate(base, 240);
+  const head = parts.join(" · ");
+  // 이름이 비정상적으로 길어 앞머리만으로 256자를 채우는 경우에도 한도를 넘지 않게 합니다.
+  if (head.length >= 255) return truncate(head, 256);
+  const prefix = `${head} · `;
   return `${prefix}${truncate(base, 256 - prefix.length)}`;
 }

@@ -113,6 +113,24 @@ test("제목 맨 앞에 시각을 붙이고 긴 제목은 256자 안에서 자�
   assert.ok(long.endsWith("…"));
 });
 
+test("멤버 이름을 주면 시각보다 앞에 두고, 없으면 시각만 붙인다", () => {
+  const rin = {
+    title: "오늘 방송!",
+    preview: "오후 7시쯤에 옵니다!",
+    broadcastTime: "19:00",
+    dayOff: false,
+    dayOffLabel: "18~20일 휴방",
+  };
+  assert.equal(
+    noticeTitleWithTime(rin.title, rin, "아오쿠모 린"),
+    "아오쿠모 린 · ⏰ 19:00 방송 · 😴 18~20일 휴방 · 오늘 방송!"
+  );
+  // 시각 표시가 없는 일반 글도 이름이 맨 앞에 옵니다.
+  assert.equal(noticeTitleWithTime("주말 공지", { title: "주말 공지" }, "아오쿠모 린"), "아오쿠모 린 · 주말 공지");
+  // 이름이 비면 예전 모양 그대로입니다.
+  assert.equal(noticeTitleWithTime("주말 공지", { title: "주말 공지" }, "  "), "주말 공지");
+});
+
 test("발송 뒤 시각을 기다릴 글이면 알림 제목에 시각이 없다", () => {
   assert.equal(noticeTimeLabel({ title: "오늘은 아무래도", preview: null, previewLocked: true, scheduleHint: null }), null);
   assert.ok(noticeTimeLabel({ title: "오늘은 아무래도", preview: null, previewLocked: true, scheduleHint: "18:20 · 저챗" }));
