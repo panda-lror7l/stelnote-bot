@@ -10,7 +10,7 @@ import {
   memberColor,
   memberName,
 } from "./config.js";
-import { clampLines, durationText, elapsedText, kstShort, numberText, timeAgo, timeFull, timeShort, toUnixSeconds, truncate } from "./format.js";
+import { clampLines, durationText, elapsedText, numberText, timeAgo, timeFull, timeShort, toUnixSeconds, truncate } from "./format.js";
 import { noticeTitleWithTime } from "./noticeTime.js";
 import { normalizeTypes } from "./store.js";
 
@@ -55,12 +55,11 @@ function tagsText(tags) {
   return list.length ? list.map((tag) => `\`${tag}\``).join(" ") : "";
 }
 
-/** 카페 글 작성 시각 — KST 시각은 누구나 바로 읽게, 상대 시각은 디스코드가 그려 줍니다. */
+/** 카페 글 작성 시각 — 디스코드가 그려 주는 상대 시각만 씁니다(메시지 옆에 이미 시각이 보입니다). */
 function noticeWhen(notice) {
   const seconds = toUnixSeconds(notice && notice.timestamp);
-  const kst = kstShort(notice && notice.timestamp);
-  if (!kst && seconds === null) return null;
-  return { kst, rel: seconds === null ? "" : `<t:${seconds}:R>` };
+  if (seconds === null) return null;
+  return { rel: `<t:${seconds}:R>` };
 }
 
 /** 오늘 일정 힌트에 붙이는 출처 표기 — StelLight 는 MIT 라이선스 오픈소스 팬 프로젝트입니다. */
@@ -264,25 +263,23 @@ export function noticesEmbed(payload, { now = Date.now(), label = "" } = {}) {
 }
 
 /** 새 카페 글이 올라왔을 때 웹훅으로 보내는 임베드. 작성 시각과 본문 앞부분을 같이 보여 줍니다.
+ *  멤버 이름은 author 에 이미 있어 게시판 필드를 두지 않고, 시각은 임베드 옆 표시와 겹치지 않게 상대 시각 한 줄만 씁니다.
  *  방송 예정 시각·휴방을 읽을 수 있으면 제목 맨 앞에 "⏰ 18:20 방송 · " 처럼 붙입니다. */
 export function noticeAlertEmbed(notice) {
-  const member = findMember(notice.memberId);
   const embed = {
     author: { name: notice.memberName || memberName(notice.memberId) },
     title: noticeTitleWithTime(notice.title, notice),
     url: notice.url,
     color: memberColor(notice.memberId),
-    footer: { text: "스텔노트 카페 새 글 · 비공식 봇" },
+    footer: { text: "스텔노트 · 비공식" },
   };
   const lines = [];
   const when = noticeWhen(notice);
-  if (when) lines.push(`🕘 ${when.kst} (KST)${when.rel ? ` · ${when.rel}` : ""}`);
+  if (when) lines.push(`🕐 ${when.rel}`);
   lines.push(...previewLines(notice));
   const tags = tagsText(notice.tags);
   if (tags) lines.push(tags);
   embed.description = lines.join("\n");
-  if (notice.timestamp) embed.timestamp = notice.timestamp;
-  if (member && member.cafe) embed.fields = [{ name: "게시판", value: notice.menuName || member.name, inline: true }];
   return embed;
 }
 

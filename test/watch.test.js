@@ -155,7 +155,7 @@ test("알림 종류에 따라 카페 글은 카페·전체 구독에, 생방 시
   assert.equal(deliver.sent.length, 4);
 
   const noticeTargets = deliver.sent
-    .filter((row) => row.payload.embeds[0].footer.text.includes("카페 새 글"))
+    .filter((row) => row.payload.embeds[0].footer.text === "스텔노트 · 비공식")
     .map((row) => row.channelId)
     .sort();
   const liveTargets = deliver.sent

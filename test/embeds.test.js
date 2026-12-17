@@ -210,7 +210,7 @@ test("글자 다듬기 유틸", () => {
   assert.deepEqual(mergeSeenIds([], [{ id: "1" }], 1), ["1"]);
 });
 
-test("카페 알림은 작성 시각과 본문 앞부분을 함께 보여 준다", () => {
+test("카페 알림은 상대 시각과 본문 앞부분만 간결하게 보여 준다", () => {
   const target = notice({
     id: 4000,
     title: "오늘 방송!",
@@ -223,12 +223,23 @@ test("카페 알림은 작성 시각과 본문 앞부분을 함께 보여 준다
 
   const seconds = Math.floor(Date.parse(target.timestamp) / 1000);
   const lines = embed.description.split("\n");
-  assert.equal(lines[0], `🕘 12월 13일 오후 9:52 (KST) · <t:${seconds}:R>`);
+  assert.equal(lines[0], `🕐 <t:${seconds}:R>`);
   assert.equal(lines[1], "> 오후 9시에 방송 켤게요! 오고 싶긴한데 일정이 늦게 끝나서 10시에 올 수도 있을 것 같슴니다🥺");
   assert.equal(lines[2], "`공지`");
-  assert.equal(embed.timestamp, target.timestamp);
-  assert.equal(embed.fields[0].name, "게시판");
+  assert.equal(embed.timestamp, undefined);
+  assert.equal(embed.fields, undefined);
+  assert.equal(embed.footer.text, "스텔노트 · 비공식");
   assert.equal(embed.title, "⏰ 21:00 방송 · 오늘 방송!");
+  // 긴 KST 날짜 표기는 더 이상 쓰지 않는다.
+  assert.doesNotMatch(embed.description, /KST/);
+  assert.doesNotMatch(embed.description, /12월 13일/);
+});
+
+test("카페 알림은 멤버 이름을 author 에만 두고 게시판 필드를 붙이지 않는다", () => {
+  const embed = noticeAlertEmbed(notice({ id: 4010, memberId: "rin", memberName: "아오쿠모 린", menuName: "⭐│린" }));
+  assert.equal(embed.author.name, "아오쿠모 린");
+  assert.equal(embed.fields, undefined);
+  assert.doesNotMatch(JSON.stringify(embed), /게시판|⭐│린/);
 });
 
 test("공지 알림 제목 앞에 방송 시각·휴방을 붙인다", () => {
@@ -287,10 +298,11 @@ test("본문을 못 읽은 글은 카페로 짧게 안내한다", () => {
   assert.doesNotMatch(missing.description, /회원 전용/);
 });
 
-test("본문 미리보기가 없던 시절 응답도 그대로 그린다", () => {
+test("상대 시각만 쓰므로 예전 응답도 날짜 없이 그린다", () => {
   const embed = noticeAlertEmbed(notice({ id: 4003, title: "옛 글" }));
   assert.match(embed.description, /본문 미리보기는 카페에서 확인해 주세요/);
-  assert.ok(embed.description.startsWith("🕘 12월 13일"));
+  assert.match(embed.description, /^🕐 <t:\d+:R>\n/);
+  assert.doesNotMatch(embed.description, /KST/);
 });
 
 test("/공지 보기 목록에도 작성 시각과 본문 한 줄이 붙는다", () => {
