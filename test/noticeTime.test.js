@@ -3,8 +3,10 @@ import test from "node:test";
 
 import {
   extractBroadcastTime,
+  isDayOffNotice,
   isDayOffText,
   noticeBroadcastTime,
+  noticeDayOffLabel,
   noticeTimeLabel,
   noticeTitleWithTime,
 } from "../src/noticeTime.js";
@@ -54,10 +56,51 @@ test("알림 제목 옆에 붙일 표시를 만든다", () => {
   assert.equal(noticeTimeLabel({ title: "오늘 방송", preview: "오후 9시에 켤게요" }), "⏰ 21:00 방송");
   assert.equal(noticeTimeLabel({ title: "오노ㅜ은", preview: null, previewLocked: true, scheduleHint: "18:20 · 저챗" }), "⏰ 18:20 방송");
   assert.equal(noticeTimeLabel({ title: "오늘 19시 방송" }), "⏰ 19:00 방송");
-  assert.equal(noticeTimeLabel({ title: "오늘은 휴방입니다", tags: ["휴방"] }), "😴 휴방");
-  assert.equal(noticeTimeLabel({ title: "오늘은 쉽니다" }), "😴 휴방");
+  assert.equal(noticeTimeLabel({ title: "오늘은 휴방입니다", tags: ["휴방"] }), "😴 오늘 휴방");
+  assert.equal(noticeTimeLabel({ title: "오늘은 쉽니다" }), "😴 오늘 휴방");
   assert.equal(noticeTimeLabel({ title: "방송 결방 안내", tags: ["결방"] }), "🚫 결방");
   assert.equal(noticeTimeLabel({ title: "오늘은 아무래도", preview: null, previewLocked: true, scheduleHint: null }), null);
+});
+
+test("오늘 방송 시각과 휴방 날짜가 함께 있으면 둘 다 보여 준다", () => {
+  const rin = {
+    title: "오늘 방송!",
+    preview: "오후 7시쯤에 옵니다! 오늘은 멤버들이랑 멧챠 코와이한 게임을 할거에요 이따 봐요 쿠리미들!! (그리고 18~20일은 휴방이에요!)",
+    broadcastTime: "19:00",
+    dayOff: false,
+    dayOffLabel: "18~20일 휴방",
+    tags: [],
+  };
+  assert.equal(isDayOffNotice(rin), false, "API 의 오늘 기준 dayOff=false 를 믿는다");
+  assert.equal(noticeDayOffLabel(rin), "18~20일 휴방");
+  assert.equal(noticeTimeLabel(rin), "⏰ 19:00 방송 · 😴 18~20일 휴방");
+  assert.equal(
+    noticeTitleWithTime(rin.title, rin),
+    "⏰ 19:00 방송 · 😴 18~20일 휴방 · 오늘 방송!"
+  );
+});
+
+test("오늘 휴방이면 휴방 날짜가 드러나게 표시한다", () => {
+  assert.equal(
+    noticeTimeLabel({ title: "오늘은 휴방입니다", tags: ["휴방"], dayOff: true, dayOffLabel: "오늘 휴방" }),
+    "😴 오늘 휴방"
+  );
+  assert.equal(
+    noticeTimeLabel({ title: "휴방", dayOff: true, dayOffLabel: "12/17 휴방" }),
+    "😴 12/17 휴방"
+  );
+  assert.equal(
+    noticeTitleWithTime("오늘은 휴방입니다", { title: "오늘은 휴방입니다", dayOff: true, dayOffLabel: "12/17 휴방" }),
+    "😴 12/17 휴방 · 오늘은 휴방입니다"
+  );
+  assert.equal(
+    noticeTimeLabel({ title: "내일 휴방", dayOff: false, dayOffLabel: "내일 휴방" }),
+    "😴 내일 휴방"
+  );
+  assert.equal(
+    noticeTimeLabel({ title: "오늘 19시 방송", broadcastTime: "19:00", dayOff: false, dayOffLabel: null }),
+    "⏰ 19:00 방송"
+  );
 });
 
 test("제목 맨 앞에 시각을 붙이고 긴 제목은 256자 안에서 자른다", () => {

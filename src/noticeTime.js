@@ -1,5 +1,5 @@
 // 카페 공지 제목·본문·오늘 일정에서 방송 예정 시각과 휴방 여부를 읽어,
-// 알림 제목 옆에 붙일 짧은 표시("⏰ 18:20 방송", "😴 휴방")를 만듭니다.
+// 알림 제목 옆에 붙일 짧은 표시("⏰ 18:20 방송", "😴 오늘 휴방", "⏰ 19:00 방송 · 😴 18~20일 휴방")를 만듭니다.
 
 import { truncate } from "./format.js";
 
@@ -70,13 +70,33 @@ function tagsOf(notice) {
   return Array.isArray(notice && notice.tags) ? notice.tags : [];
 }
 
-/** 공지에 휴방·결방 표시가 있는지. API 가 준 dayOff 를 먼저 믿고 제목·태그로 보완합니다. */
+/** 공지에 휴방·결방 표시가 있는지. API 가 준 오늘 기준 dayOff 를 먼저 믿고, 없을 때만 제목·태그로 보완합니다. */
 export function isDayOffNotice(notice) {
   if (!notice) return false;
   if (notice.dayOff === true) return true;
+  // API 가 날짜를 보고 오늘 휴방이 아니라고 판단했으면(예: 18~20일 휴방) 본문의 휴방 낱말로 덮어쓰지 않습니다.
+  if (notice.dayOff === false) return false;
   const tags = tagsOf(notice);
   if (tags.includes("휴방") || tags.includes("결방")) return true;
   return [notice.title, notice.preview, notice.scheduleHint].some((text) => isDayOffText(text));
+}
+
+function isCancelOnly(notice) {
+  const tags = tagsOf(notice);
+  return (
+    tags.includes("결방") &&
+    !tags.includes("휴방") &&
+    !/휴방|휴뱅|류방/.test(`${notice.title || ""} ${notice.preview || ""} ${notice.scheduleHint || ""}`)
+  );
+}
+
+/** 공지에 붙은 휴방 날짜 문구. API 의 dayOffLabel 이 없으면 오늘 기준 낱말로 채웁니다. */
+export function noticeDayOffLabel(notice) {
+  if (!notice) return null;
+  const label = typeof notice.dayOffLabel === "string" ? notice.dayOffLabel.trim() : "";
+  if (label) return label;
+  if (!isDayOffNotice(notice)) return null;
+  return isCancelOnly(notice) ? "오늘 결방" : "오늘 휴방";
 }
 
 /** 공지에서 읽은 방송 시각("HH:MM") — API 의 broadcastTime 이 없으면 제목·미리보기·일정에서 찾습니다. */
@@ -91,19 +111,25 @@ export function noticeBroadcastTime(notice) {
   );
 }
 
-/** 알림 제목 옆에 붙일 표시. "⏰ 18:20 방송" 또는 "😴 휴방". 알 수 없으면 null. */
+/** 알림 제목 옆에 붙일 표시. "⏰ 18:20 방송", "😴 오늘 휴방", "⏰ 19:00 방송 · 😴 18~20일 휴방". 알 수 없으면 null. */
 export function noticeTimeLabel(notice) {
   if (!notice) return null;
-  if (isDayOffNotice(notice)) {
-    const tags = tagsOf(notice);
-    const cancelOnly =
-      tags.includes("결방") &&
-      !tags.includes("휴방") &&
-      !/휴방|휴뱅|류방/.test(`${notice.title || ""} ${notice.preview || ""} ${notice.scheduleHint || ""}`);
-    return cancelOnly ? "🚫 결방" : "😴 휴방";
+  const cancelOnly = isCancelOnly(notice);
+  const dayOff = isDayOffNotice(notice);
+  const dayLabel = noticeDayOffLabel(notice);
+  if (dayOff) {
+    if (cancelOnly) {
+      return typeof notice.dayOffLabel === "string" && notice.dayOffLabel.trim() ? `🚫 ${dayLabel}` : "🚫 결방";
+    }
+    return `😴 ${dayLabel || "오늘 휴방"}`;
   }
   const time = noticeBroadcastTime(notice);
-  return time ? `⏰ ${time} 방송` : null;
+  if (time) {
+    if (dayLabel) return `⏰ ${time} 방송 · 😴 ${dayLabel}`;
+    return `⏰ ${time} 방송`;
+  }
+  if (dayLabel) return cancelOnly ? `🚫 ${dayLabel}` : `😴 ${dayLabel}`;
+  return null;
 }
 
 /**

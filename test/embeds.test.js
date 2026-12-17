@@ -254,7 +254,21 @@ test("공지 알림 제목 앞에 방송 시각·휴방을 붙인다", () => {
   assert.equal(titleTime.title, "⏰ 20:30 방송 · 저녁 8시 반에 봐요!");
 
   const dayOff = noticeAlertEmbed(notice({ id: 4104, title: "오늘은 휴방입니다", tags: ["휴방"], preview: null, previewLocked: true }));
-  assert.equal(dayOff.title, "😴 휴방 · 오늘은 휴방입니다");
+  assert.equal(dayOff.title, "😴 오늘 휴방 · 오늘은 휴방입니다");
+
+  const rin = noticeAlertEmbed(
+    notice({
+      id: 4106,
+      memberId: "rin",
+      memberName: "아오쿠모 린",
+      title: "오늘 방송!",
+      preview: "오후 7시쯤에 옵니다! 오늘은 멤버들이랑 멧챠 코와이한 게임을 할거에요 이따 봐요 쿠리미들!! (그리고 18~20일은 휴방이에요!)",
+      broadcastTime: "19:00",
+      dayOff: false,
+      dayOffLabel: "18~20일 휴방",
+    })
+  );
+  assert.equal(rin.title, "⏰ 19:00 방송 · 😴 18~20일 휴방 · 오늘 방송!");
 });
 
 test("제목이 아주 길어도 방송 시간이 앞에 남고 디스코드 한도를 넘지 않는다", () => {
