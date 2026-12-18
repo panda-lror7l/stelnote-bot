@@ -4,6 +4,7 @@ import { runCommand } from "../src/commands.js";
 import {
   DEFAULT_MAINTENANCE_MESSAGE,
   MAINTENANCE_ALL,
+  MAINTENANCE_BOT_ID,
   MAINTENANCE_COLOR,
   MAINTENANCE_EXEMPT,
   canonicalMaintenanceKey,
@@ -50,7 +51,7 @@ test("normalizeMaintenanceState — API 응답을 안전한 모양으로, all:tr
     features: ["봇 공지받기", "공지  설정"],
     updatedAt: 1000,
   });
-  assert.deepEqual(state.locked["봇공지받기"], { feature: "봇 공지받기", message: "잠시 점검 중이에요", since: 1000 });
+  assert.deepEqual(state.locked["봇공지받기"], { feature: "봇 공지받기", message: "잠시 점검 중이에요", since: 1000, bot: "all" });
   assert.equal(state.locked["공지설정"].message, DEFAULT_MAINTENANCE_MESSAGE);
   assert.equal(state.locked["공지설정"].since, 0);
 
@@ -166,6 +167,95 @@ test("runCommand — '공지' 잠금은 /공지 서브커맨드를 모두 막고
 
   const report = await runCommand({ interaction: interactionOf({ name: "제보", options: [{ name: "내용", type: 3, value: "버그가 있어요" }] }), env, fetchImpl: allLock, now: NOW });
   assert.equal(report.response.data.embeds[0].title, "🛠️ 잠시 점검 중이에요");
+});
+
+test("normalizeMaintenanceState — 봇별(bots) 응답에서 전체 봇 + 스텔노트 알림 잠금만 남긴다", () => {
+  assert.equal(MAINTENANCE_BOT_ID, "stelnote");
+  const state = normalizeMaintenanceState({
+    ok: true,
+    all: false,
+    locked: {},
+    bots: {
+      all: { 제보: { message: "전체 봇 제보 점검", since: 100 } },
+      panda: { 제보: { message: "판다만 제보 점검", since: 200 }, 상태: { message: "판다 상태 점검", since: 200 } },
+      stelnote: { "봇 공지받기": { message: "스텔노트만 공지 점검", since: 300 }, 제보: { message: "스텔노트 제보 점검", since: 300 } },
+      clip: { 전체: { message: "클립 전체 점검", since: 400 }, 제보: { message: "클립 제보 점검", since: 400 } },
+    },
+    updatedAt: 400,
+  });
+  assert.equal(state.locked["봇공지받기"].message, "스텔노트만 공지 점검");
+  assert.equal(state.locked["봇공지받기"].bot, "stelnote");
+  assert.equal(state.locked["제보"].message, "스텔노트 제보 점검", "스텔노트 전용이 전체 봇 제보보다 먼저");
+  assert.equal(state.locked["제보"].bot, "stelnote");
+  assert.equal(state.locked["상태"], undefined, "panda 전용 잠금은 무시");
+  assert.equal(state.locked["전체"], undefined, "clip 전용 전체 잠금은 무시");
+  assert.equal(findMaintenanceLock(state, { name: "상태" }), null);
+  assert.equal(findMaintenanceLock(state, { name: "봇", sub: "공지받기" }).feature, "봇 공지받기");
+  // 다른 봇을 지정해 정규화하면 그 봇 기준
+  const asClip = normalizeMaintenanceState({ bots: { all: { 제보: { message: "전체 봇 제보" } }, clip: { 전체: { message: "클립 전체" } } } }, "clip");
+  assert.equal(findMaintenanceLock(asClip, { name: "제보" }).message, "전체 봇 제보");
+  assert.equal(findMaintenanceLock(asClip, { name: "제보" }).bot, "all");
+  assert.equal(findMaintenanceLock(asClip, { name: "하이라이트" }).feature, MAINTENANCE_ALL, "전체 잠금이 나머지 커맨드를 막는다");
+  assert.equal(findMaintenanceLock(asClip, { name: "하이라이트" }).bot, "clip");
+  const asPanda = normalizeMaintenanceState({ bots: { all: { 제보: { message: "전체 봇 제보" } }, stelnote: { 전체: { message: "스텔노트 전체" } }, panda: { 상태: { message: "판다 상태" } } } }, "panda");
+  assert.equal(findMaintenanceLock(asPanda, { name: "상태" }).message, "판다 상태");
+  assert.equal(findMaintenanceLock(asPanda, { name: "제보" }).message, "전체 봇 제보");
+  // 예전 모양(locked 만 있음)은 전체 봇 대상으로 읽는다
+  const legacy = normalizeMaintenanceState({ locked: { 제보: { message: "옛 형식 제보 점검", since: 1 } } });
+  assert.equal(findMaintenanceLock(legacy, { name: "제보" }).message, "옛 형식 제보 점검");
+  assert.equal(findMaintenanceLock(legacy, { name: "제보" }).bot, "all");
+});
+
+test("normalizeMaintenanceState — locked 안의 봇 접두사 키도 범위대로 걸러낸다", () => {
+  const state = normalizeMaintenanceState({
+    locked: {
+      "panda:제보": { message: "판다 제보" },
+      "stelnote:제보": { message: "스텔노트 제보" },
+      "clip:하이라이트": { message: "클립 하이라이트" },
+      상태: { message: "공통 상태" },
+    },
+  });
+  assert.equal(state.locked["제보"].message, "스텔노트 제보");
+  assert.equal(state.locked["상태"].message, "공통 상태");
+  assert.equal(state.locked["하이라이트"], undefined);
+});
+
+test("runCommand — 스텔노트 전용 잠금은 막고, 판다·클립 전용 잠금은 무시한다", async () => {
+  const kv = makeKV();
+  const env = { DISCORD_BOT_TOKEN: "bot-token", DISCORD_APP_ID: "app-id", STELNOTE_KV: kv, STELNOTE_API_BASE: "https://api.test" };
+  const botsResponse = jsonResponse({
+    ok: true,
+    all: false,
+    locked: {},
+    bots: {
+      stelnote: { "봇 공지받기": { message: "스텔노트만 점검 중", since: NOW } },
+      panda: { 상태: { message: "판다만 상태 점검", since: NOW } },
+      clip: { 전체: { message: "클립 전체 점검", since: NOW } },
+      all: {},
+    },
+    updatedAt: NOW,
+  });
+  const fetchImpl = makeFetch({ "/api/maintenance": botsResponse });
+  const blocked = await runCommand({
+    interaction: interactionOf({ name: "봇", sub: "공지받기", options: [{ name: "수신", type: 3, value: "on" }], resolved: { channels: { "444": { type: 0 } } } }),
+    env,
+    fetchImpl,
+    now: NOW,
+  });
+  assert.equal(blocked.response.type, 4);
+  assert.equal(blocked.response.data.embeds[0].description, "스텔노트만 점검 중");
+
+  // panda 전용 `상태` 잠금과 clip 전용 `전체` 잠금은 이 봇을 막지 않는다 → 평소 로직(생각 중)으로 진행
+  const open = await runCommand({
+    interaction: interactionOf({ name: "상태" }),
+    env,
+    fetchImpl: makeFetch({
+      "/api/maintenance": botsResponse,
+      "/status": jsonResponse({ ok: true, status: { members: [] } }),
+    }),
+    now: NOW,
+  });
+  assert.equal(open.response.type, 5, "잠금이 없으면 평소처럼 생각 중으로 답한다");
 });
 
 test("runCommand — 점검 API 가 실패하면 잠금이 없는 것으로 보고 명령을 그대로 실행한다(fail-open)", async () => {
