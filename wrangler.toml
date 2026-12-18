@@ -28,6 +28,12 @@ STELNOTE_API_BASE = "https://stelnote-api.stelnote.workers.dev"
 binding = "STELNOTE_API"
 service = "stelnote-api"
 
+# 점검 모드(`/점검모드`) 잠금 설정을 읽어 오는 개인 봇(tabi-my-bot) Worker.
+# 서비스 바인딩이 없으면 MAINTENANCE_URL(기본 공개 주소)로 부릅니다.
+[[services]]
+binding = "TABI_MY_BOT"
+service = "tabi-my-bot"
+
 [[kv_namespaces]]
 binding = "STELNOTE_KV"
 id = "de5e621ba1fe499e8a05f8823c0b37dd"

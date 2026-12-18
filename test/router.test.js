@@ -93,7 +93,12 @@ test("슬래시 커맨드는 생각 중으로 답하고 결과를 나중에 붙�
   const calls = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url, init = {}) => {
-    calls.push({ url: String(url), init });
+    const target = String(url);
+    // 점검 모드 설정 조회는 따로 답하고 세지 않는다.
+    if (target.includes("/api/maintenance")) {
+      return jsonResponse({ ok: true, all: false, locked: {}, features: [], updatedAt: 0 });
+    }
+    calls.push({ url: target, init });
     return jsonResponse({}, 200);
   };
   let response;

@@ -73,18 +73,35 @@ export function jsonResponse(body, status = 200) {
 /** 경로별로 응답을 정해 주는 가짜 fetch. */
 export function makeFetch(routes = {}) {
   const calls = [];
+  const maintenanceCalls = [];
   const fn = async (url, init = {}) => {
     const target = String(url);
-    calls.push({ url: target, init });
-    for (const [matcher, responder] of Object.entries(routes)) {
-      if (target.includes(matcher)) {
-        return typeof responder === "function" ? responder(target, init) : responder;
-      }
+    // 점검 모드 설정 조회는 따로 센다 — 기존 테스트의 호출 횟수 계산을 건드리지 않게.
+    const matched = Object.entries(routes).find(([matcher]) => target.includes(matcher));
+    if (target.includes("/api/maintenance")) {
+      maintenanceCalls.push({ url: target, init });
+      if (matched) return typeof matched[1] === "function" ? matched[1](target, init) : matched[1];
+      return jsonResponse({ ok: true, all: false, locked: {}, features: [], updatedAt: 0 });
     }
+    calls.push({ url: target, init });
+    if (matched) return typeof matched[1] === "function" ? matched[1](target, init) : matched[1];
     return jsonResponse({ message: "not found" }, 404);
   };
   fn.calls = calls;
+  fn.maintenanceCalls = maintenanceCalls;
   return fn;
+}
+
+/** 점검 모드 API 가 돌려줄 응답 — 이름별 안내문구나 전체 잠금. */
+export function maintenanceResponse(locked = {}, { all = false } = {}) {
+  const map = {};
+  let updatedAt = 0;
+  for (const [name, value] of Object.entries(locked)) {
+    const entry = typeof value === "string" ? { message: value, since: NOW } : value || {};
+    map[name] = { message: entry.message || "지금은 점검 중이에요. 잠시 뒤 다시 이용해 주세요.", since: entry.since || NOW };
+    if (map[name].since > updatedAt) updatedAt = map[name].since;
+  }
+  return jsonResponse({ ok: true, all, locked: map, features: Object.keys(map), updatedAt });
 }
 
 export function notice({ id, memberId = "tabi", memberName = "아라하시 타비", title = "공지", tags = [], minutesAgo = 5, preview, previewLocked = false, scheduleHint, broadcastTime, dayOff, dayOffLabel, now = Date.parse("2026-12-13T13:00:00.000Z") }) {

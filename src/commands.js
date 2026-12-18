@@ -39,6 +39,7 @@ import { collectHealth, dashboardPayload } from "./dashboard.js";
 import { REPORT_CHOICES, REPORT_BODY_MAX, REPORT_BODY_MIN, reportCommand } from "./report.js";
 import { replyCommand } from "./reply.js";
 import { recordInteractionEvent } from "./events.js";
+import { MAINTENANCE_EXEMPT, MAINTENANCE_TIMEOUT_MS, maintenanceLockFor, maintenanceNoticeEmbed } from "./maintenance.js";
 
 const TEXT_CHANNEL_TYPES = [0, 5];
 const CHANNEL_TYPE_NAME = { 0: "텍스트", 5: "공지", 2: "음성", 4: "카테고리", 13: "스테이지", 15: "포럼" };
@@ -254,9 +255,18 @@ export const COMMANDS = [
   },
 ];
 
-export async function runCommand({ interaction, env, fetchImpl = fetch, now = Date.now() }) {
+export async function runCommand({ interaction, env, fetchImpl = fetch, now = Date.now(), maintenanceTimeoutMs = MAINTENANCE_TIMEOUT_MS }) {
   const guildId = interaction.guild_id ? String(interaction.guild_id) : "";
   const { name, sub, options, resolved } = readCommand(interaction);
+
+  // 점검 모드 — 개인 봇(tabi-my-bot) `/점검모드` 에 잠긴 커맨드는 실제 로직 전에 안내 임베드만 돌려준다.
+  // 조회가 실패하거나 1.5초 안에 답이 없으면 잠금이 없는 것으로 보고 그대로 실행한다(fail-open).
+  if (name && !MAINTENANCE_EXEMPT.includes(name)) {
+    const lock = await maintenanceLockFor(env, { name, sub }, { fetchImpl, timeoutMs: maintenanceTimeoutMs });
+    if (lock) {
+      return { response: reply({ embeds: [maintenanceNoticeEmbed(lock)], ephemeral: true }) };
+    }
+  }
 
   if (name === "상태") return statusCommand({ env, fetchImpl, now, options });
   if (name === "대시보드") return dashboardCommand({ env, fetchImpl, now });
