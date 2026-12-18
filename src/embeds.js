@@ -8,6 +8,7 @@ import {
   SOURCE_URL,
   findMember,
   memberColor,
+  memberLabelWithEmoji,
 } from "./config.js";
 import { clampLines, durationText, elapsedText, numberText, timeAgo, timeFull, timeShort, toUnixSeconds, truncate } from "./format.js";
 import { noticeTitleWithTime } from "./noticeTime.js";
@@ -265,15 +266,15 @@ export function noticesEmbed(payload, { now = Date.now(), label = "" } = {}) {
  *  이름을 알 수 없는 예외 글에는 억지로 "알 수 없는 멤버" 나 id 를 붙이지 않습니다. */
 function noticeMemberLabel(notice) {
   const given = typeof notice.memberName === "string" ? notice.memberName.trim() : "";
-  if (given) return given;
+  if (given) return memberLabelWithEmoji(notice.memberId, given);
   const member = findMember(notice.memberId);
-  return member ? member.name : "";
+  return member ? memberLabelWithEmoji(member.id, member.name) : "";
 }
 
 /** 새 카페 글이 올라왔을 때 웹훅으로 보내는 임베드. 제목 바로 아래에 본문 앞부분이 이어집니다.
  *  멤버 이름은 제목 맨 앞에만 두고(author 는 중복이라 넣지 않음), 상대 시각 줄은 빼서
  *  제목·방송 시간과 카페 내용 사이가 끊기지 않게 합니다. 하단은 '스텔노트 · 비공식'만 둡니다.
- *  제목은 "아오쿠모 린 · ⏰ 18:20 방송 · 공지 제목" 처럼 멤버 이름과 방송 예정 시각·휴방을 앞에 둡니다. */
+ *  제목은 "☁️ 아오쿠모 린 · ⏰ 18:20 방송 · 공지 제목" 처럼 멤버 오시마크·이름과 방송 예정 시각·휴방을 앞에 둡니다. */
 export function noticeAlertEmbed(notice) {
   const memberLabel = noticeMemberLabel(notice);
   const embed = {
@@ -293,7 +294,7 @@ export function noticeAlertEmbed(notice) {
 export function liveAlertEmbed(row, { now = Date.now() } = {}) {
   const info = row.live || {};
   const embed = {
-    author: { name: row.memberName },
+    author: { name: memberLabelWithEmoji(row.memberId, row.memberName) || row.memberName },
     title: "🔴 방송이 시작됐어요",
     url: row.chzzkUrl,
     color: memberColor(row.memberId, COLOR.live),

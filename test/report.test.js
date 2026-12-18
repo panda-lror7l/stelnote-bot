@@ -98,6 +98,7 @@ test("/제보 는 노션 표에 한 줄을 남기고 운영자 채널로 카드�
   assert.match(hook.url, /with_components=true/);
   const card = JSON.parse(hook.init.body);
   assert.equal(card.allowed_mentions.parse.length, 0);
+  assert.match(card.avatar_url, /\/assets\/logo-512\.png$/, "제보 카드도 웹훅 기본 프로필 대신 봇 로고를 쓴다");
   assert.match(card.embeds[0].title, /오류 제보 · 스텔노트 알림 봇/);
   assert.match(card.embeds[0].description, /알림이 자꾸 늦게 와요/);
   // 카드 아래 [💬 답변하기] 버튼 — 누르면 이 봇이 답변 입력창을 띄운다.

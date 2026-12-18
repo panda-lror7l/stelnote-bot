@@ -2,6 +2,7 @@
 //   두 곳 중 한 곳만 성공해도 접수는 된 것으로 보고, 둘 다 실패하면 다시 보내 달라고 안내합니다.
 //   주소·토큰·표 ID 는 시크릿/변수에서만 읽고 로그나 응답에 남기지 않습니다.
 
+import { LOGO_URL } from "./config.js";
 import { deferred, modal, readCommand, readModalValue, reply, textInput } from "./discord.js";
 import { REPORT_MODAL_ID } from "./dashboard.js";
 import { REPORT_BOTS, replyButtonRow } from "./reply.js";
@@ -203,7 +204,8 @@ export async function sendReportWebhook({ env, embed, components = [], fetchImpl
     }
   };
 
-  const payload = { allowed_mentions: { parse: [] }, embeds: [embed] };
+  // 웹훅 기본 프로필이 아니라 봇 로고로 카드가 보이게 합니다.
+  const payload = { avatar_url: LOGO_URL, allowed_mentions: { parse: [] }, embeds: [embed] };
   if (Array.isArray(components) && components.length) {
     const withComponents = `${url}${url.includes("?") ? "&" : "?"}with_components=true`;
     const sent = await send(withComponents, { ...payload, components: components.slice(0, 5) });

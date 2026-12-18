@@ -12,6 +12,7 @@ import {
 } from "../src/embeds.js";
 import { clampLines, durationText, elapsedText, kstShort, timeAgo, truncate } from "../src/format.js";
 import { mergeSeenIds } from "../src/store.js";
+import { MEMBERS, memberEmoji } from "../src/config.js";
 import { NOW, notice, statusPayload } from "./helpers.js";
 
 const LIMITS = { title: 256, description: 4096, fieldValue: 1024, authorName: 256, footerText: 2048 };
@@ -228,7 +229,7 @@ test("카페 알림은 제목 아래 본문 앞부분만 간결하게 보여 준
   assert.equal(embed.fields, undefined);
   assert.equal(embed.author, undefined);
   assert.equal(embed.footer.text, "스텔노트 · 비공식");
-  assert.equal(embed.title, "아라하시 타비 · ⏰ 21:00 방송 · 오늘 방송!");
+  assert.equal(embed.title, "🧭 아라하시 타비 · ⏰ 21:00 방송 · 오늘 방송!");
   // 상대 시각 줄·긴 KST 날짜 표기는 더 이상 쓰지 않는다.
   assert.doesNotMatch(embed.description, /🕐|<t:\d+:R>/);
   assert.doesNotMatch(embed.description, /KST/);
@@ -238,7 +239,7 @@ test("카페 알림은 제목 아래 본문 앞부분만 간결하게 보여 준
 test("카페 알림은 제목 맨 앞에만 멤버 이름을 두고 author·게시판 필드를 붙이지 않는다", () => {
   const embed = noticeAlertEmbed(notice({ id: 4010, memberId: "rin", memberName: "아오쿠모 린", menuName: "⭐│린" }));
   assert.equal(embed.author, undefined);
-  assert.equal(embed.title, "아오쿠모 린 · 공지");
+  assert.equal(embed.title, "☁️ 아오쿠모 린 · 공지");
   assert.equal(embed.fields, undefined);
   assert.doesNotMatch(JSON.stringify(embed), /게시판|⭐│린/);
 });
@@ -250,10 +251,10 @@ test("멤버 이름을 모르는 예외 글은 제목에 억지 이름을 붙이
 
   // 이름이 비어 있어도 아는 멤버 id 면 config 에서 이름을 채웁니다.
   const viaId = noticeAlertEmbed(notice({ id: 4012, memberId: "rin", memberName: "", title: "공지" }));
-  assert.equal(viaId.title, "아오쿠모 린 · 공지");
+  assert.equal(viaId.title, "☁️ 아오쿠모 린 · 공지");
 
   const blank = noticeAlertEmbed(notice({ id: 4013, memberName: "   ", title: "공지" }));
-  assert.equal(blank.title, "아라하시 타비 · 공지");
+  assert.equal(blank.title, "🧭 아라하시 타비 · 공지");
 });
 
 test("멤버 이름이 아주 길어도 제목이 256자를 넘지 않는다", () => {
@@ -275,19 +276,19 @@ test("공지 알림 제목 앞에 방송 시각·휴방을 붙인다", () => {
       broadcastTime: "18:20",
     })
   );
-  assert.equal(locked.title, "아라하시 타비 · ⏰ 18:20 방송 · 오노ㅜ은");
+  assert.equal(locked.title, "🧭 아라하시 타비 · ⏰ 18:20 방송 · 오노ㅜ은");
 
   // API 에 broadcastTime 이 없어도 StelLight 일정 힌트에서 읽는다.
   const viaHint = noticeAlertEmbed(
     notice({ id: 4102, title: "오늘 방송", preview: null, previewLocked: true, scheduleHint: "18:20 · 저챗" })
   );
-  assert.equal(viaHint.title, "아라하시 타비 · ⏰ 18:20 방송 · 오늘 방송");
+  assert.equal(viaHint.title, "🧭 아라하시 타비 · ⏰ 18:20 방송 · 오늘 방송");
 
   const titleTime = noticeAlertEmbed(notice({ id: 4103, title: "저녁 8시 반에 봐요!", preview: null, previewLocked: true }));
-  assert.equal(titleTime.title, "아라하시 타비 · ⏰ 20:30 방송 · 저녁 8시 반에 봐요!");
+  assert.equal(titleTime.title, "🧭 아라하시 타비 · ⏰ 20:30 방송 · 저녁 8시 반에 봐요!");
 
   const dayOff = noticeAlertEmbed(notice({ id: 4104, title: "오늘은 휴방입니다", tags: ["휴방"], preview: null, previewLocked: true }));
-  assert.equal(dayOff.title, "아라하시 타비 · 😴 오늘 휴방 · 오늘은 휴방입니다");
+  assert.equal(dayOff.title, "🧭 아라하시 타비 · 😴 오늘 휴방 · 오늘은 휴방입니다");
 
   const rin = noticeAlertEmbed(
     notice({
@@ -301,12 +302,12 @@ test("공지 알림 제목 앞에 방송 시각·휴방을 붙인다", () => {
       dayOffLabel: "18~20일 휴방",
     })
   );
-  assert.equal(rin.title, "아오쿠모 린 · ⏰ 19:00 방송 · 😴 18~20일 휴방 · 오늘 방송!");
+  assert.equal(rin.title, "☁️ 아오쿠모 린 · ⏰ 19:00 방송 · 😴 18~20일 휴방 · 오늘 방송!");
 });
 
 test("제목이 아주 길어도 멤버 이름·방송 시간이 앞에 남고 디스코드 한도를 넘지 않는다", () => {
   const long = noticeAlertEmbed(notice({ id: 4105, title: "아주 긴 제목 ".repeat(60), preview: "20:00 방송" }));
-  assert.match(long.title, /^아라하시 타비 · ⏰ 20:00 방송 · /);
+  assert.match(long.title, /^🧭 아라하시 타비 · ⏰ 20:00 방송 · /);
   assert.ok(long.title.length <= LIMITS.title);
   assertEmbedLimits(long);
 });
@@ -394,4 +395,43 @@ test("/공지 보기 목록에서도 미리보기가 없으면 StelLight 오늘 
   assert.doesNotMatch(embed.description, /본문 앞부분\n> 📅/);
   // 일정이 null 이면 줄을 만들지 않는다.
   assert.doesNotMatch(embed.description, /> 📅 null/);
+});
+
+
+test("멤버 15명 모두 오시마크를 갖고, 알림 제목·생방 알림 이름 앞에 붙는다", () => {
+  const expected = {
+    yuni: "☪️", huya: "💜", hina: "🎀", mashiro: "🧇", lize: "🍷",
+    tabi: "🧭", shibuki: "⛩️", rin: "☁️", nana: "🔫", riko: "⚔️",
+    toa: "🪦", rang: "🐯", hiyori: "👻", mary: "🪡", gangji: "🥔",
+  };
+  assert.equal(MEMBERS.length, 15);
+  for (const member of MEMBERS) assert.equal(member.emoji, expected[member.id], member.id);
+  assert.equal(memberEmoji("rin"), "☁️");
+  assert.equal(memberEmoji("nobody-999"), "");
+
+  const rang = noticeAlertEmbed(
+    notice({ id: 4200, memberId: "rang", memberName: "코가네 랑", title: "오늘방송은요!!!!!!!", broadcastTime: "16:30" })
+  );
+  assert.equal(rang.title, "🐯 코가네 랑 · ⏰ 16:30 방송 · 오늘방송은요!!!!!!!");
+  assertEmbedLimits(rang);
+
+  // 이름이 비어 멤버 id 로 이름을 채우는 경우에도 같은 오시마크가 붙는다.
+  const viaId = noticeAlertEmbed(notice({ id: 4201, memberId: "mary", memberName: "", title: "공지" }));
+  assert.equal(viaId.title, "🪡 토키노 메리 · 공지");
+
+  // 모르는 멤버 id 는 오시마크 없이 받은 이름만 쓴다.
+  const unknown = noticeAlertEmbed(notice({ id: 4202, memberId: "nobody-999", memberName: "외부인", title: "공지" }));
+  assert.equal(unknown.title, "외부인 · 공지");
+
+  const live = liveAlertEmbed(
+    {
+      memberId: "huya",
+      memberName: "사키하네 후야",
+      status: "LIVE",
+      chzzkUrl: "https://chzzk.naver.com/live/abc",
+      live: { title: "방송", openedAt: "2026-12-13T12:00:00.000Z" },
+    },
+    { now: NOW }
+  );
+  assert.equal(live.author.name, "💜 사키하네 후야");
 });

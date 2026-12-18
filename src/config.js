@@ -14,22 +14,23 @@ export const LOGO_URL = "https://raw.githubusercontent.com/panda-lror7l/stelnote
 export const BROADCAST_FOOTER = { text: "스텔노트 알림 봇 · 비공식 팬 도구" };
 export const BROADCAST_COLOR = 0xa9e5ff;
 
+// emoji 는 스텔노트(data.js)가 쓰는 멤버별 오시마크와 같은 값입니다.
 export const MEMBERS = [
-  { id: "yuni", name: "아야츠노 유니", color: "#ad97f3", cafe: true },
-  { id: "huya", name: "사키하네 후야", color: "#5c457f", cafe: true },
-  { id: "hina", name: "시라유키 히나", color: "#d0a382", cafe: true },
-  { id: "mashiro", name: "네네코 마시로", color: "#540a0a", cafe: true },
-  { id: "lize", name: "아카네 리제", color: "#7d3635", cafe: true },
-  { id: "tabi", name: "아라하시 타비", color: "#a9e5ff", cafe: true },
-  { id: "shibuki", name: "텐코 시부키", color: "#d7c6e8", cafe: true },
-  { id: "rin", name: "아오쿠모 린", color: "#4d7dcd", cafe: true },
-  { id: "nana", name: "하나코 나나", color: "#ff8ca1", cafe: true },
-  { id: "riko", name: "유즈하 리코", color: "#8fe1b0", cafe: true },
-  { id: "toa", name: "시즈키 토아", color: "#9347a1", cafe: true },
-  { id: "rang", name: "코가네 랑", color: "#ffc14b", cafe: true },
-  { id: "hiyori", name: "하나요 히요리", color: "#f4a5c2", cafe: true },
-  { id: "mary", name: "토키노 메리", color: "#efd379", cafe: true },
-  { id: "gangji", name: "강지", color: "#8182b8", cafe: false },
+  { id: "yuni", name: "아야츠노 유니", color: "#ad97f3", emoji: "☪️", cafe: true },
+  { id: "huya", name: "사키하네 후야", color: "#5c457f", emoji: "💜", cafe: true },
+  { id: "hina", name: "시라유키 히나", color: "#d0a382", emoji: "🎀", cafe: true },
+  { id: "mashiro", name: "네네코 마시로", color: "#540a0a", emoji: "🧇", cafe: true },
+  { id: "lize", name: "아카네 리제", color: "#7d3635", emoji: "🍷", cafe: true },
+  { id: "tabi", name: "아라하시 타비", color: "#a9e5ff", emoji: "🧭", cafe: true },
+  { id: "shibuki", name: "텐코 시부키", color: "#d7c6e8", emoji: "⛩️", cafe: true },
+  { id: "rin", name: "아오쿠모 린", color: "#4d7dcd", emoji: "☁️", cafe: true },
+  { id: "nana", name: "하나코 나나", color: "#ff8ca1", emoji: "🔫", cafe: true },
+  { id: "riko", name: "유즈하 리코", color: "#8fe1b0", emoji: "⚔️", cafe: true },
+  { id: "toa", name: "시즈키 토아", color: "#9347a1", emoji: "🪦", cafe: true },
+  { id: "rang", name: "코가네 랑", color: "#ffc14b", emoji: "🐯", cafe: true },
+  { id: "hiyori", name: "하나요 히요리", color: "#f4a5c2", emoji: "👻", cafe: true },
+  { id: "mary", name: "토키노 메리", color: "#efd379", emoji: "🪡", cafe: true },
+  { id: "gangji", name: "강지", color: "#8182b8", emoji: "🥔", cafe: false },
 ];
 
 const BY_ID = new Map(MEMBERS.map((member) => [member.id, member]));
@@ -41,6 +42,20 @@ export function findMember(id) {
 export function memberName(id) {
   const member = findMember(id);
   return member ? member.name : String(id || "알 수 없는 멤버");
+}
+
+/** 멤버 오시마크(이모지). 모르는 멤버는 빈 문자열. */
+export function memberEmoji(id) {
+  const member = findMember(id);
+  return member && member.emoji ? member.emoji : "";
+}
+
+/** 이름 앞에 오시마크를 붙인 표기("☁️ 아오쿠모 린"). 모르는 멤버는 이름만 돌려줍니다. */
+export function memberLabelWithEmoji(id, name) {
+  const label = String(name || "").trim();
+  if (!label) return "";
+  const emoji = memberEmoji(id);
+  return emoji ? `${emoji} ${label}` : label;
 }
 
 export function memberColor(id, fallback = 0x8b95a1) {

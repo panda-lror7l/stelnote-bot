@@ -366,7 +366,7 @@ test("회원 전용 공지는 시각을 못 읽으면 보낸 뒤 대기하고, �
   assert.equal(patched.length, 1);
   assert.equal(patched[0].delivery.messageId, "msg-7001");
   assert.equal(patched[0].delivery.webhookId, "wh1");
-  assert.equal(patched[0].payload.embeds[0].title, "아카네 리제 · ⏰ 18:20 방송 · 오노ㅜ은");
+  assert.equal(patched[0].payload.embeds[0].title, "🍷 아카네 리제 · ⏰ 18:20 방송 · 오노ㅜ은");
   assert.match(patched[0].payload.embeds[0].description, /📅 오늘 일정 · 18:20/);
   const cleared = await kv.get("state:pending_time", "json");
   assert.deepEqual(cleared.items, []);
@@ -536,4 +536,29 @@ test("늦은 일정 PATCH 는 멘션을 다시 달지 않고 임베드만 고친
   assert.equal(patched[0].content, undefined, "수정할 때 content 를 다시 보내지 않아 핑이 유지된다");
   assert.equal(patched[0].allowed_mentions, undefined);
   assert.ok(patched[0].embeds.length);
+});
+
+
+test("알림 웹훅 payload 에 봇 이름과 최신 로고(avatar_url)가 함께 실린다", async () => {
+  const kv = makeKV({
+    "sub:900:111": JSON.stringify(sub()),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["1001"] }),
+    "snap:live": JSON.stringify({ live: {} }),
+  });
+  const env = envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: 1002, memberId: "rin", memberName: "아오쿠모 린" }), notice({ id: 1001 })] }),
+    "/api/status": () =>
+      jsonResponse(statusPayload({ live: [{ memberId: "tabi", memberName: "아라하시 타비", openedAt: "2026-12-13T12:58:00.000Z" }] })),
+  });
+  const deliver = recorder();
+  await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+  const noticePayload = deliver.sent.find((row) => row.payload.embeds[0].footer.text === "스텔노트 · 비공식").payload;
+  assert.equal(noticePayload.username, "스텔노트 알림");
+  assert.match(noticePayload.avatar_url, /\/assets\/logo-512\.png$/);
+  assert.match(noticePayload.embeds[0].title, /^☁️ 아오쿠모 린 · /);
+  const livePayload = deliver.sent.find((row) => row.payload.embeds[0].title === "🔴 방송이 시작됐어요").payload;
+  assert.equal(livePayload.username, "스텔노트 알림");
+  assert.match(livePayload.avatar_url, /\/assets\/logo-512\.png$/);
+  assert.match(livePayload.embeds[0].author.name, /^🧭 아라하시 타비$/);
 });

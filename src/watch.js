@@ -3,6 +3,7 @@
 
 import { getNotices, getStatus } from "./api.js";
 import { mentionPayload } from "./broadcast.js";
+import { LOGO_URL, WEBHOOK_NAME } from "./config.js";
 import { API_BASE, editWebhookMessage, executeWebhook } from "./discord.js";
 import { liveAlertEmbed, noticeAlertEmbed } from "./embeds.js";
 import { noticeTimeLabel } from "./noticeTime.js";
@@ -143,6 +144,11 @@ async function guildOwnerId({ guildId, env, fetchImpl, cache }) {
   }
   cache.set(guildId, ownerId);
   return ownerId;
+}
+
+/** 웹훅 메시지에도 봇 이름과 최신 로고를 입혀 기본 프로필로 나가지 않게 합니다. */
+export function alertPayload(embed) {
+  return { username: WEBHOOK_NAME, avatar_url: LOGO_URL, embeds: [embed] };
 }
 
 async function defaultDeliver({ subscription, payload, fetchImpl, wait = false }) {
@@ -309,7 +315,7 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
   let pendingAdded = false;
   const ordered = freshNotices.slice().sort((a, b) => (a.timestampMs || 0) - (b.timestampMs || 0));
   for (const notice of ordered) {
-    const payload = { embeds: [noticeAlertEmbed(notice)] };
+    const payload = alertPayload(noticeAlertEmbed(notice));
     for (const subscription of subscriptions) {
       if (!matchesSubscription(subscription, notice)) continue;
       const response = await deliverTo(subscription, payload, { wait: true });
@@ -335,7 +341,7 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
   for (const row of starts) {
     const openedAt = row.live && row.live.openedAt ? Date.parse(row.live.openedAt) : NaN;
     if (Number.isFinite(openedAt) && now - openedAt > LIVE_ALERT_MAX_AGE_MS) continue;
-    const payload = { embeds: [liveAlertEmbed(row, { now })] };
+    const payload = alertPayload(liveAlertEmbed(row, { now }));
     for (const subscription of subscriptions) {
       if (!allowsLiveAlert(subscription)) continue;
       if (subscription.memberId && subscription.memberId !== row.memberId) continue;
