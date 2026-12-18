@@ -8,7 +8,6 @@ import {
   SOURCE_URL,
   findMember,
   memberColor,
-  memberName,
 } from "./config.js";
 import { clampLines, durationText, elapsedText, numberText, timeAgo, timeFull, timeShort, toUnixSeconds, truncate } from "./format.js";
 import { noticeTitleWithTime } from "./noticeTime.js";
@@ -271,23 +270,19 @@ function noticeMemberLabel(notice) {
   return member ? member.name : "";
 }
 
-/** 새 카페 글이 올라왔을 때 웹훅으로 보내는 임베드. 작성 시각과 본문 앞부분을 같이 보여 줍니다.
- *  게시판 필드는 두지 않고, 시각은 임베드 옆 표시와 겹치지 않게 상대 시각 한 줄만 씁니다.
- *  제목은 "아오쿠모 린 · ⏰ 18:20 방송 · 공지 제목" 처럼 멤버 이름과 방송 예정 시각·휴방을 앞에 둡니다.
- *  author 는 멤버 프로필 이미지를 보여 주려고 이름을 그대로 남겨 둡니다. */
+/** 새 카페 글이 올라왔을 때 웹훅으로 보내는 임베드. 제목 바로 아래에 본문 앞부분이 이어집니다.
+ *  멤버 이름은 제목 맨 앞에만 두고(author 는 중복이라 넣지 않음), 상대 시각 줄은 빼서
+ *  제목·방송 시간과 카페 내용 사이가 끊기지 않게 합니다. 하단은 '스텔노트 · 비공식'만 둡니다.
+ *  제목은 "아오쿠모 린 · ⏰ 18:20 방송 · 공지 제목" 처럼 멤버 이름과 방송 예정 시각·휴방을 앞에 둡니다. */
 export function noticeAlertEmbed(notice) {
   const memberLabel = noticeMemberLabel(notice);
   const embed = {
-    author: { name: truncate(memberLabel || memberName(notice.memberId), 256) || "알 수 없는 멤버" },
     title: noticeTitleWithTime(notice.title, notice, memberLabel),
     url: notice.url,
     color: memberColor(notice.memberId),
     footer: { text: "스텔노트 · 비공식" },
   };
-  const lines = [];
-  const when = noticeWhen(notice);
-  if (when) lines.push(`🕐 ${when.rel}`);
-  lines.push(...previewLines(notice));
+  const lines = [...previewLines(notice)];
   const tags = tagsText(notice.tags);
   if (tags) lines.push(tags);
   embed.description = lines.join("\n");

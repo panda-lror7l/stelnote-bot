@@ -210,7 +210,7 @@ test("글자 다듬기 유틸", () => {
   assert.deepEqual(mergeSeenIds([], [{ id: "1" }], 1), ["1"]);
 });
 
-test("카페 알림은 상대 시각과 본문 앞부분만 간결하게 보여 준다", () => {
+test("카페 알림은 제목 아래 본문 앞부분만 간결하게 보여 준다", () => {
   const target = notice({
     id: 4000,
     title: "오늘 방송!",
@@ -221,24 +221,23 @@ test("카페 알림은 상대 시각과 본문 앞부분만 간결하게 보여 
   const embed = noticeAlertEmbed(target);
   assertEmbedLimits(embed);
 
-  const seconds = Math.floor(Date.parse(target.timestamp) / 1000);
   const lines = embed.description.split("\n");
-  assert.equal(lines[0], `🕐 <t:${seconds}:R>`);
-  assert.equal(lines[1], "> 오후 9시에 방송 켤게요! 오고 싶긴한데 일정이 늦게 끝나서 10시에 올 수도 있을 것 같슴니다🥺");
-  assert.equal(lines[2], "`공지`");
+  assert.equal(lines[0], "> 오후 9시에 방송 켤게요! 오고 싶긴한데 일정이 늦게 끝나서 10시에 올 수도 있을 것 같슴니다🥺");
+  assert.equal(lines[1], "`공지`");
   assert.equal(embed.timestamp, undefined);
   assert.equal(embed.fields, undefined);
+  assert.equal(embed.author, undefined);
   assert.equal(embed.footer.text, "스텔노트 · 비공식");
   assert.equal(embed.title, "아라하시 타비 · ⏰ 21:00 방송 · 오늘 방송!");
-  // 긴 KST 날짜 표기는 더 이상 쓰지 않는다.
+  // 상대 시각 줄·긴 KST 날짜 표기는 더 이상 쓰지 않는다.
+  assert.doesNotMatch(embed.description, /🕐|<t:\d+:R>/);
   assert.doesNotMatch(embed.description, /KST/);
   assert.doesNotMatch(embed.description, /12월 13일/);
 });
 
-test("카페 알림은 제목 맨 앞과 author 에 멤버 이름을 두고 게시판 필드를 붙이지 않는다", () => {
+test("카페 알림은 제목 맨 앞에만 멤버 이름을 두고 author·게시판 필드를 붙이지 않는다", () => {
   const embed = noticeAlertEmbed(notice({ id: 4010, memberId: "rin", memberName: "아오쿠모 린", menuName: "⭐│린" }));
-  assert.equal(embed.author.name, "아오쿠모 린");
-  // 푸시 배너에는 author 가 안 보여서 제목에도 이름을 둡니다.
+  assert.equal(embed.author, undefined);
   assert.equal(embed.title, "아오쿠모 린 · 공지");
   assert.equal(embed.fields, undefined);
   assert.doesNotMatch(JSON.stringify(embed), /게시판|⭐│린/);
@@ -247,8 +246,7 @@ test("카페 알림은 제목 맨 앞과 author 에 멤버 이름을 두고 게�
 test("멤버 이름을 모르는 예외 글은 제목에 억지 이름을 붙이지 않는다", () => {
   const unknown = noticeAlertEmbed(notice({ id: 4011, memberId: "nobody-999", memberName: "", title: "공지" }));
   assert.equal(unknown.title, "공지");
-  // author 는 예전처럼 값이 없으면 id 를 그대로 보여 줍니다(이번 패치는 제목만).
-  assert.equal(unknown.author.name, "nobody-999");
+  assert.equal(unknown.author, undefined);
 
   // 이름이 비어 있어도 아는 멤버 id 면 config 에서 이름을 채웁니다.
   const viaId = noticeAlertEmbed(notice({ id: 4012, memberId: "rin", memberName: "", title: "공지" }));
@@ -322,10 +320,10 @@ test("본문을 못 읽은 글은 카페로 짧게 안내한다", () => {
   assert.doesNotMatch(missing.description, /회원 전용/);
 });
 
-test("상대 시각만 쓰므로 예전 응답도 날짜 없이 그린다", () => {
+test("알림 본문에는 상대 시각 줄이 없고 날짜 없이 바로 안내가 이어진다", () => {
   const embed = noticeAlertEmbed(notice({ id: 4003, title: "옛 글" }));
-  assert.match(embed.description, /본문 미리보기는 카페에서 확인해 주세요/);
-  assert.match(embed.description, /^🕐 <t:\d+:R>\n/);
+  assert.match(embed.description, /^> 본문 미리보기는 카페에서 확인해 주세요/);
+  assert.doesNotMatch(embed.description, /🕐|<t:\d+:R>/);
   assert.doesNotMatch(embed.description, /KST/);
 });
 
@@ -355,8 +353,10 @@ test("회원 전용 글에는 잠금 안내와 StelLight 오늘 일정을 함께
   const embed = noticeAlertEmbed(locked);
   assertEmbedLimits(embed);
   const lines = embed.description.split("\n");
-  assert.equal(lines[1], "> 🔒 회원 전용 글이라 본문 미리보기를 불러올 수 없어요.");
-  assert.equal(lines[2], "> 📅 오늘 일정 · 18:20 · 저챗 + 크랙 광고 방송 예정 (StelLight · MIT)");
+  assert.equal(lines[0], "> 🔒 회원 전용 글이라 본문 미리보기를 불러올 수 없어요.");
+  assert.equal(lines[1], "> 📅 오늘 일정 · 18:20 · 저챗 + 크랙 광고 방송 예정 (StelLight · MIT)");
+  assert.equal(embed.author, undefined);
+  assert.equal(embed.footer.text, "스텔노트 · 비공식");
 
   // 미리보기를 못 읽은 다른 경우에도 같은 줄이 붙는다.
   const missing = noticeAlertEmbed(
