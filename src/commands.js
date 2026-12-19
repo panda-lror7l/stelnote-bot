@@ -9,8 +9,9 @@
 //   /봇 공지받기 [수신] [채널] [멘션] [역할]  봇 공지 수신 여부와 ping 대상을 정함
 
 import { DISCLAIMER, MEMBERS, NOTICE_MEMBERS, WEBHOOK_NAME, findMember, memberName } from "./config.js";
+import { CONCERT_START_MS } from "./concert.js";
 import { API_BASE, createChannelWebhook, deferred, deleteWebhook, listChannelWebhooks, readCommand, reply } from "./discord.js";
-import { getNotices, getStatus } from "./api.js";
+import { getNotices, getOfficialLive, getStatus } from "./api.js";
 import {
   ALERT_TYPES,
   MENTION_TYPES,
@@ -26,6 +27,7 @@ import {
   ALERT_TYPE_CHOICES,
   broadcastChannelDisabledEmbed,
   broadcastChannelSetEmbed,
+  concertEmbed,
   errorEmbed,
   listEmbed,
   memberStatusEmbed,
@@ -86,6 +88,12 @@ export const COMMANDS = [
         choices: memberChoices(MEMBERS),
       },
     ],
+  },
+  {
+    name: "콘서트",
+    description: "스텔라이브 크리스마스 콘서트 남은 시간과 바로가기를 봐요",
+    type: 1,
+    dm_permission: false,
   },
   {
     name: "대시보드",
@@ -269,6 +277,7 @@ export async function runCommand({ interaction, env, fetchImpl = fetch, now = Da
   }
 
   if (name === "상태") return statusCommand({ env, fetchImpl, now, options });
+  if (name === "콘서트") return concertCommand({ env, fetchImpl, now });
   if (name === "대시보드") return dashboardCommand({ env, fetchImpl, now });
   if (name === "공지") return noticeCommand({ env, interaction, fetchImpl, now, guildId, sub, options, resolved });
   if (name === "봇") return botNoticeCommand({ env, interaction, fetchImpl, now, guildId, sub, options, resolved });
@@ -282,6 +291,25 @@ function dashboardCommand({ env, fetchImpl, now }) {
   return {
     response: deferred(),
     work: async () => dashboardPayload(await collectHealth({ env, fetchImpl, now })),
+  };
+}
+
+/** `/콘서트` — 2026-12-20 스텔라이브 크리스마스 콘서트 남은 시간·바로가기 링크. */
+function concertCommand({ env, fetchImpl, now }) {
+  return {
+    response: deferred(),
+    work: async () => {
+      // 시작 시각이 지났으면 공식 채널이 지금 방송 중인지 한 번 확인해 "진행 중 / 종료"를 가릅니다.
+      let live = null;
+      if (now >= CONCERT_START_MS) {
+        try {
+          live = Boolean((await getOfficialLive(env, { fetchImpl })).live);
+        } catch {
+          live = null;
+        }
+      }
+      return { embeds: [concertEmbed({ now, live })] };
+    },
   };
 }
 

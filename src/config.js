@@ -1,6 +1,8 @@
 // 봇 이름과 안내 문구, 멤버 명단을 한곳에 모읍니다.
 // 명단은 스텔노트 팬 API(/api/members)와 같은 15명이고, 값이 바뀌면 이 파일만 고치면 됩니다.
 
+import { OFFICIAL_MEMBER } from "./concert.js";
+
 export const APP_NAME = "스텔노트 알림";
 export const APP_NAME_EN = "StelNote Bot";
 export const DISCLAIMER =
@@ -33,7 +35,8 @@ export const MEMBERS = [
   { id: "gangji", name: "강지", color: "#8182b8", emoji: "🥔", cafe: false },
 ];
 
-const BY_ID = new Map(MEMBERS.map((member) => [member.id, member]));
+// 공식 채널(official)은 멤버 선택지에는 없고, 콘서트 생방 알림의 이름·색만 찾을 수 있게 함께 둡니다.
+const BY_ID = new Map([...MEMBERS, OFFICIAL_MEMBER].map((member) => [member.id, member]));
 
 export function findMember(id) {
   return BY_ID.get(String(id || "").trim().toLowerCase()) || null;
