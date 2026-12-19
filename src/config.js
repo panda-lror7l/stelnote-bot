@@ -8,6 +8,10 @@ export const APP_NAME_EN = "StelNote Bot";
 export const DISCLAIMER =
   "스텔노트(StelNote) 팬 커뮤니티 도구에서 제공하는 비공식 봇이며, 공식 서비스와 관련이 없습니다.";
 export const API_BASE = "https://stelnote-api.stelnote.workers.dev";
+export const BOT_URL = "https://stelnote-bot.stelnote.workers.dev";
+export const GUIDE_URL = `${BOT_URL}/guide`;
+export const INVITE_URL =
+  "https://discord.com/oauth2/authorize?client_id=1581669770468524074&permissions=536890368&scope=bot+applications.commands";
 export const SITE_URL = "https://panda-lror7l.github.io/stelnote/";
 export const SOURCE_URL = "https://github.com/panda-lror7l/stelnote-bot";
 export const WEBHOOK_NAME = "스텔노트 알림";

@@ -3,9 +3,27 @@
 //   주소·토큰·표 ID 는 시크릿/변수에서만 읽고 로그나 응답에 남기지 않습니다.
 
 import { LOGO_URL } from "./config.js";
-import { deferred, modal, readCommand, readModalValue, reply, textInput } from "./discord.js";
+import { deferred, modal, readCommand, readModalValue, reply, textInput, updateMessage } from "./discord.js";
 import { REPORT_MODAL_ID } from "./dashboard.js";
-import { REPORT_BOTS, replyButtonRow } from "./reply.js";
+import { REPORT_BOTS, authorize } from "./reply.js";
+import {
+  REPORT_STATUSES,
+  REPORT_STATUS_ANSWERED,
+  REPORT_STATUS_RECEIVED,
+  REPORT_STATUS_SELECT_PREFIX,
+  appendUserReport,
+  isReportStatus,
+  nextReportId,
+  normalizeReportId,
+  reportCardComponentsForRecord,
+  reportCardEmbed,
+  reportStatusButtonRow,
+  reportStatusEmbed,
+  listUserReports,
+  saveReportRecord,
+  setReportStatus,
+  updateReportStatus,
+} from "./reportStatus.js";
 
 const NOTION_VERSION = "2022-06-28";
 const NOTION_API = "https://api.notion.com/v1";
@@ -75,30 +93,31 @@ function guildText(guild) {
 }
 
 /** 노션 표 한 줄 — 접수일 | 유형 | 내용 요약 | 상태 | 답변·처리 메모 */
-export function reportTableRow({ kind, body, user, guild, now = Date.now() }) {
+export function reportTableRow({ kind, body, user, guild, now = Date.now(), reportId = "" }) {
   const cell = (text) => (text ? [{ type: "text", text: { content: text } }] : []);
   return [
     cell(kstDayLabel(now)),
     cell(kind.label),
     cell(cellText(`[${REPORT_SOURCE}] ${body}`)),
     cell(ROW_STATUS),
-    cell(cellText(`디스코드 /제보 · ${guildText(guild)} · ${userText(user)}`)),
+    cell(cellText(`${reportId ? `[${reportId}] ` : ""}디스코드 /제보 · ${guildText(guild)} · ${userText(user)}`)),
   ];
 }
 
-/** 디스코드 채널에 보낼 카드. */
-export function reportEmbed({ kind, body, user, guild, now = Date.now() }) {
-  return {
-    title: `${kind.label} · ${REPORT_SOURCE}`.slice(0, 250),
+/** 디스코드 채널에 보낼 카드. 제보 번호와 상태 칸은 기록(report)과 같은 모양으로 그립니다. */
+export function reportEmbed({ kind, body, user, guild, now = Date.now(), reportId = "", status = REPORT_STATUS_RECEIVED }) {
+  return reportCardEmbed({
+    id: reportId,
+    kindLabel: kind.label,
     color: kind.color,
-    description: "```\n" + String(body).replace(/```/g, "'''") + "\n```",
-    fields: [
-      { name: "보낸 사람", value: cellText(userText(user), 200) || "—", inline: true },
-      { name: "서버", value: cellText(guildText(guild), 200), inline: true },
-      { name: "시각", value: `<t:${Math.floor(Number(now) / 1000)}:f>`, inline: false },
-    ],
-    footer: { text: "/제보 · 스텔노트 비공식 봇" },
-  };
+    body,
+    userId: user ? String(user.id || "") : "",
+    userName: user ? String(user.tag || user.username || "").trim() : "",
+    guildId: guild ? String(guild.id || "") : "",
+    guildName: guild ? String(guild.name || "") : "",
+    createdAt: now,
+    status,
+  });
 }
 
 export function cooldownKey(userId) {
@@ -198,21 +217,44 @@ export async function sendReportWebhook({ env, embed, components = [], fetchImpl
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
       });
-      return { ok: Boolean(response && response.ok), status: response ? response.status : 0 };
+      let data = null;
+      if (response && response.ok) {
+        try {
+          data = await response.json();
+        } catch {
+          data = null;
+        }
+      }
+      return {
+        ok: Boolean(response && response.ok),
+        status: response ? response.status : 0,
+        messageId: data && data.id ? String(data.id) : "",
+        channelId: data && data.channel_id ? String(data.channel_id) : "",
+      };
     } catch {
-      return { ok: false, status: 0 };
+      return { ok: false, status: 0, messageId: "", channelId: "" };
+    }
+  };
+
+  const withQuery = (extra) => {
+    try {
+      const target = new URL(url);
+      for (const [key, value] of Object.entries(extra)) target.searchParams.set(key, value);
+      return target.toString();
+    } catch {
+      return url;
     }
   };
 
   // 웹훅 기본 프로필이 아니라 봇 로고로 카드가 보이게 합니다.
+  // wait=true 로 보내면 메시지 id 를 돌려주어, 나중에 상태가 바뀔 때 그 카드를 고칠 수 있습니다.
   const payload = { avatar_url: LOGO_URL, allowed_mentions: { parse: [] }, embeds: [embed] };
   if (Array.isArray(components) && components.length) {
-    const withComponents = `${url}${url.includes("?") ? "&" : "?"}with_components=true`;
-    const sent = await send(withComponents, { ...payload, components: components.slice(0, 5) });
+    const sent = await send(withQuery({ with_components: "true", wait: "true" }), { ...payload, components: components.slice(0, 5) });
     // 버튼을 못 붙이는 웹훅이라면 버튼 없이 다시 보냅니다 — 제보는 반드시 도착해야 합니다.
     if (sent.ok || sent.status !== 400) return sent;
   }
-  return send(url, payload);
+  return send(withQuery({ wait: "true" }), payload);
 }
 
 async function guildNameOf({ env, guildId, fetchImpl }) {
@@ -230,11 +272,14 @@ async function guildNameOf({ env, guildId, fetchImpl }) {
 }
 
 /** 접수 안내 문구. */
-export function reportResultText({ kind, notion, discord }) {
+export function reportResultText({ kind, notion, discord, reportId = "" }) {
   if (!notion.ok && !discord.ok) {
     return "제보를 보내지 못했어요. 잠시 뒤에 다시 한 번 보내 주세요.";
   }
-  const lines = [`✅ 제보 접수 완료 — ${kind.label}`, "보내 주신 내용은 운영자 제보함에 정리해 둘게요. 고마워요!"];
+  const lines = [`✅ 제보 접수 완료 — ${kind.label}`];
+  if (reportId) lines.push(`📮 제보 번호: **${reportId}**`);
+  lines.push("보내 주신 내용은 운영자 제보함에 정리해 둘게요. 고마워요!");
+  if (reportId) lines.push("`/제보확인` 으로 처리 상태를 언제든 볼 수 있어요.");
   if (!notion.ok || !discord.ok) lines.push("(알림 일부가 늦게 도착할 수 있어요)");
   return lines.join("\n");
 }
@@ -254,20 +299,62 @@ async function deliverReport({ env, interaction, body, kind, fetchImpl, now }) {
 
   const guildName = await guildNameOf({ env, guildId, fetchImpl });
   const guild = { id: guildId, name: guildName };
+
+  // 짧은 제보 번호(R-1001…)를 먼저 떼어 카드·노션에 함께 적습니다.
+  let reportId = "";
+  try {
+    reportId = kv ? await nextReportId(kv) : "";
+  } catch {
+    reportId = "";
+  }
+  const record = {
+    id: reportId,
+    botType: REPORT_BOTS.stelnote.value,
+    userId,
+    userName: user ? String(user.tag || user.username || "").trim() : "",
+    guildId,
+    guildName,
+    kind: kind.value,
+    kindLabel: kind.label,
+    color: kind.color,
+    body,
+    status: REPORT_STATUS_RECEIVED,
+    createdAt: new Date(Number(now)).toISOString(),
+    updatedAt: new Date(Number(now)).toISOString(),
+    answeredAt: "",
+    cardMessageId: "",
+    cardChannelId: "",
+  };
+
   const notion = await addReportRow({
     env,
-    row: reportTableRow({ kind, body, user, guild, now }),
+    row: reportTableRow({ kind, body, user, guild, now, reportId }),
     fetchImpl,
   });
   const discord = await sendReportWebhook({
     env,
-    embed: reportEmbed({ kind, body, user, guild, now }),
-    // 제보한 사람에게 바로 답변할 수 있는 버튼.
-    components: userId ? [replyButtonRow(REPORT_BOTS.stelnote.value, userId)] : [],
+    embed: reportCardEmbed(record),
+    // [💬 답변하기] 버튼과 [처리 상태 바꾸기] 선택 상자.
+    components: userId ? reportCardComponentsForRecord(record) : [],
     fetchImpl,
   });
-  if (notion.ok || discord.ok) await markCooldown(kv, userId, now);
-  return { content: reportResultText({ kind, notion, discord }) };
+  if (notion.ok || discord.ok) {
+    await markCooldown(kv, userId, now);
+    if (kv && reportId) {
+      if (discord.messageId) record.cardMessageId = discord.messageId;
+      if (discord.channelId) record.cardChannelId = discord.channelId;
+      try {
+        await saveReportRecord(kv, record);
+        if (userId) await appendUserReport(kv, userId, reportId);
+      } catch {
+        // 상태 기록을 못 남겨도 접수 안내는 그대로 보냅니다.
+      }
+    }
+  }
+  return {
+    content: reportResultText({ kind, notion, discord, reportId }),
+    components: userId ? [reportStatusButtonRow(userId)] : [],
+  };
 }
 
 /** 대시보드에서 여는 제보 입력창. */
@@ -356,5 +443,111 @@ export async function reportCommand({ env, interaction, fetchImpl = fetch, now =
   return {
     response: deferred({ ephemeral: true }),
     work: () => deliverReport({ env, interaction, body, kind, fetchImpl, now }),
+  };
+}
+
+// ---- 49번: /제보 처리 상태 확인 ----
+//   유저: /제보확인 또는 접수 안내의 [📋 내 제보 상태 보기] 버튼
+//   운영자: 카드의 [처리 상태 바꾸기] 선택 상자 · /제보상태 · 답변 보내기(자동 '답변 완료')
+
+function interactionUser(interaction) {
+  return (interaction && interaction.member && interaction.member.user) || (interaction && interaction.user) || null;
+}
+
+/** 그 사람의 최근 제보 처리 상태를 보여 주는 본인 전용 답. */
+async function reportStatusReply({ env, userId, now }) {
+  const kv = env && env.STELNOTE_KV;
+  if (!kv) return reply({ content: "저장소가 연결되지 않았어요.", ephemeral: true });
+  let reports = [];
+  try {
+    reports = await listUserReports(kv, userId, 5);
+  } catch {
+    reports = [];
+  }
+  return reply({ embeds: [reportStatusEmbed(reports)], ephemeral: true });
+}
+
+/** `/제보확인` — 내가 보낸 최근 제보의 처리 상태 확인. */
+export async function reportStatusCommand({ env, interaction, now = Date.now() }) {
+  const user = interactionUser(interaction);
+  const userId = user ? String(user.id || "") : "";
+  if (!userId) {
+    return { response: reply({ content: "누가 보낸 제보인지 확인하지 못했어요.", ephemeral: true }) };
+  }
+  return { response: await reportStatusReply({ env, userId, now }) };
+}
+
+/** 접수 안내의 [📋 내 제보 상태 보기] 버튼 — 누른 사람 본인의 제보만 보여 줍니다. */
+export async function reportStatusButtonResponse({ env, interaction, now = Date.now() }) {
+  const user = interactionUser(interaction);
+  const userId = user ? String(user.id || "") : "";
+  if (!userId) return reply({ content: "누가 보낸 제보인지 확인하지 못했어요.", ephemeral: true });
+  return reportStatusReply({ env, userId, now });
+}
+
+/** 제보 카드의 [처리 상태 바꾸기] 선택 상자 — 운영자만. 카드 메시지를 새 상태로 다시 그립니다. */
+export async function reportStatusSelectResponse({ env, interaction, now = Date.now() }) {
+  const guard = authorize(interaction, { needChannel: true });
+  if (!guard.ok) return reply({ content: guard.reason, ephemeral: true });
+
+  const customId = String((interaction && interaction.data && interaction.data.custom_id) || "");
+  const reportId = normalizeReportId(customId.slice(`${REPORT_STATUS_SELECT_PREFIX}:`.length));
+  if (!reportId) return reply({ content: "어느 제보인지 찾지 못했어요.", ephemeral: true });
+
+  const status = String(((interaction.data && interaction.data.values) || [])[0] || "");
+  if (!isReportStatus(status)) return reply({ content: "모르는 처리 상태예요.", ephemeral: true });
+
+  const kv = env && env.STELNOTE_KV;
+  if (!kv) return reply({ content: "저장소가 연결되지 않았어요.", ephemeral: true });
+
+  let record = null;
+  try {
+    record = await updateReportStatus({ kv, reportId, status, now });
+  } catch {
+    record = null;
+  }
+  if (!record) return reply({ content: `제보 ${reportId} 를 찾지 못했어요.`, ephemeral: true });
+
+  return updateMessage({
+    embeds: [reportCardEmbed(record)],
+    components: reportCardComponentsForRecord(record),
+  });
+}
+
+/** `/제보상태 번호:R-1001 상태:확인 중` — 운영자 전용. 카드도 함께 고칩니다. */
+export function reportStatusAdminCommand({ env, interaction, fetchImpl = fetch, now = Date.now() }) {
+  const guard = authorize(interaction);
+  if (!guard.ok) return { response: reply({ content: guard.reason, ephemeral: true }) };
+
+  const { options } = readCommand(interaction);
+  const reportId = normalizeReportId(options["번호"]);
+  const status = String(options["상태"] == null ? "" : options["상태"]).trim();
+  if (!reportId) {
+    return { response: reply({ content: "제보 번호는 `R-1001` 같은 모양으로 적어 주세요.", ephemeral: true }) };
+  }
+  if (!isReportStatus(status)) {
+    return { response: reply({ content: `상태는 ${REPORT_STATUSES.join(" · ")} 중에서 골라 주세요.`, ephemeral: true }) };
+  }
+  const kv = env && env.STELNOTE_KV;
+  if (!kv) return { response: reply({ content: "저장소가 연결되지 않았어요.", ephemeral: true }) };
+
+  return {
+    response: deferred({ ephemeral: true }),
+    work: async () => {
+      let record = null;
+      try {
+        record = await setReportStatus({ env, reportId, status, now, fetchImpl });
+      } catch {
+        record = null;
+      }
+      if (!record) {
+        return { content: `제보 ${reportId} 를 찾지 못했어요. 번호를 다시 확인해 주세요.`, embeds: [], components: [] };
+      }
+      return {
+        content: `✅ ${record.id} 상태를 **${record.status}** 로 바꿨어요.`,
+        embeds: [],
+        components: [],
+      };
+    },
   };
 }

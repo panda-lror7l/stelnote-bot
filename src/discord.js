@@ -11,6 +11,7 @@ export const ResponseType = {
   PONG: 1,
   CHANNEL_MESSAGE_WITH_SOURCE: 4,
   DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE: 5,
+  UPDATE_MESSAGE: 7,
   MODAL: 9,
 };
 // 버튼·모달 컴포넌트 종류
@@ -77,6 +78,30 @@ export function reply({ content = "", embeds = [], components = [], ephemeral = 
   if (components.length) data.components = components.slice(0, 5);
   if (ephemeral) data.flags = EPHEMERAL;
   return { type: ResponseType.CHANNEL_MESSAGE_WITH_SOURCE, data };
+}
+
+/** 이미 보여 준 메시지를 이 내용으로 바꿉니다(버튼·선택 상자 상호작용 응답). */
+export function updateMessage({ content = "", embeds = [], components = [] } = {}) {
+  const data = { allowed_mentions: { parse: [] } };
+  if (content) data.content = String(content).slice(0, 2000);
+  if (embeds.length) data.embeds = embeds.slice(0, 10);
+  if (components.length) data.components = components.slice(0, 5);
+  return { type: ResponseType.UPDATE_MESSAGE, data };
+}
+
+/** 링크 버튼 한 줄 — 누르면 바로 그 주소가 열립니다. */
+export function linkButtonRow({ label, url } = {}) {
+  return {
+    type: ComponentType.ACTION_ROW,
+    components: [
+      {
+        type: ComponentType.BUTTON,
+        style: ButtonStyle.LINK,
+        url: String(url || ""),
+        label: String(label || "").slice(0, 80),
+      },
+    ],
+  };
 }
 
 /** 모달 띄우기 — 버튼·선택에서 이어지는 입력 창. */

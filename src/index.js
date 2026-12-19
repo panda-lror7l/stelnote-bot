@@ -5,6 +5,7 @@
 //   POST /api/broadcast 개인 봇의 /모든서버공지 (x-broadcast-secret 헤더)
 //   GET  /api/events    개인 봇 /서버현황 2페이지 — 서버별 알림 설정·해제 기록 (같은 시크릿)
 //   GET  /              봇 소개(사람이 열어 보는 페이지)
+//   GET  /guide         서버장 3단계 세팅 가이드(모바일 웹 카드)
 //   Cron */1 * * * *    새 카페 글·새 생방송을 웹훅으로 알림
 //
 // 시크릿(저장소에 두지 않고 `wrangler secret put` 으로 넣습니다)
@@ -29,7 +30,14 @@ import { runWatch } from "./watch.js";
 import { BROADCAST_PATH, handleBroadcast } from "./broadcast.js";
 import { EVENTS_PATH, handleEventsRequest } from "./events.js";
 import { REPORT_BUTTON_ID, REPORT_MODAL_ID } from "./dashboard.js";
-import { reportModal, reportModalSubmit } from "./report.js";
+import {
+  reportModal,
+  reportModalSubmit,
+  reportStatusButtonResponse,
+  reportStatusSelectResponse,
+} from "./report.js";
+import { REPORT_STATUS_BUTTON_PREFIX, REPORT_STATUS_SELECT_PREFIX } from "./reportStatus.js";
+import { guidePage } from "./guide.js";
 import {
   REPLY_BUTTON_PREFIX,
   REPLY_MODAL_PREFIX,
@@ -70,14 +78,17 @@ a{color:#8ab4f8}
 <div class="card">
 <ul>
 <li><code>/공지 설정</code> — 채널·멤버·종류(카페 공지/방송 시작)를 골라 자동 알림</li>
+<li><code>/공지 테스트</code> — 설정한 채널로 예시 알림 보내 보기</li>
 <li><code>/공지 보기</code> — 최신 공지 바로 확인</li>
 <li><code>/공지 해제</code> · <code>/공지 목록</code> — 알림 정리</li>
 <li><code>/상태</code> — 생방·방종·휴방·일정 공지</li>
 <li><code>/콘서트</code> — 🎄 스텔라이브 크리스마스 콘서트 남은 시간과 바로가기</li>
 <li><code>/대시보드</code> — 봇이 지금 잘 돌고 있는지 한눈에</li>
-<li><code>/제보</code> — 버그·건의·문의 보내기</li>
+<li><code>/제보</code> · <code>/제보확인</code> — 버그·건의·문의 보내고 처리 상태 확인</li>
+<li><code>/도움말</code> — 명령어와 3단계 세팅 가이드</li>
 </ul>
 </div>
+<p><a href="/guide">📖 3단계 세팅 가이드 열기</a></p>
 <p><a href="${SITE_URL}">스텔 노트 열기</a> · <a href="${SOURCE_URL}">소스</a></p>
 <p><small>${DISCLAIMER}</small></p>
 <p><small>데이터: ${API_BASE}</small></p>
@@ -112,6 +123,12 @@ async function handleInteraction(request, env, ctx) {
   if (interaction.type === InteractionType.MESSAGE_COMPONENT) {
     const customId = String((interaction.data && interaction.data.custom_id) || "");
     if (customId.startsWith(`${REPLY_BUTTON_PREFIX}:`)) return json(replyButtonResponse({ interaction }));
+    if (customId.startsWith(`${REPORT_STATUS_BUTTON_PREFIX}:`)) {
+      return json(await reportStatusButtonResponse({ env, interaction }));
+    }
+    if (customId.startsWith(`${REPORT_STATUS_SELECT_PREFIX}:`)) {
+      return json(await reportStatusSelectResponse({ env, interaction }));
+    }
     if (customId !== REPORT_BUTTON_ID) return json(ephemeralNote());
     return json(reportModal());
   }
@@ -193,6 +210,7 @@ export default {
 
     if (request.method === "GET" || request.method === "HEAD") {
       if (path === "/" || path === "/index.html") return landingPage();
+      if (path === "/guide") return guidePage();
       if (path === "/health") return json({ ok: true, name: APP_NAME_EN, api: API_BASE });
       // 개인 봇(tabi-my-bot) `/서버현황` 2페이지가 읽는 서버 변동 기록 — BROADCAST_SECRET 으로 잠급니다.
       if (path === EVENTS_PATH) return handleEventsRequest({ request, env });

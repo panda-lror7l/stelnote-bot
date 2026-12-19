@@ -141,6 +141,7 @@ test("버튼·모달 custom_id 를 만들고 되읽는다", () => {
     botType: "clip",
     userId: OWNER_ID,
     messageId: "",
+    reportId: "",
   });
 
   const modal = replyModal({ botType: "stelnote", userId: "1382974908543270933", messageId: "1582433978189615125" });
@@ -152,6 +153,7 @@ test("버튼·모달 custom_id 를 만들고 되읽는다", () => {
     botType: "stelnote",
     userId: "1382974908543270933",
     messageId: "1582433978189615125",
+    reportId: "",
   });
 
   assert.equal(parseReplyId("other:clip:123"), null);

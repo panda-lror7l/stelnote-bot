@@ -6,11 +6,23 @@
 //   /공지 해제 채널                    알림 끄기
 //   /공지 목록                         이 서버에 걸린 알림
 //   /제보 [내용] [유형]                 버그·건의·문의를 운영자에게
+//   /제보확인                          내가 보낸 제보의 처리 상태
+//   /도움말                             명령어와 3단계 세팅 가이드 링크
 //   /봇 공지받기 [수신] [채널] [멘션] [역할]  봇 공지 수신 여부와 ping 대상을 정함
 
-import { DISCLAIMER, MEMBERS, NOTICE_MEMBERS, WEBHOOK_NAME, findMember, memberName } from "./config.js";
+import { DISCLAIMER, GUIDE_URL, MEMBERS, NOTICE_MEMBERS, WEBHOOK_NAME, findMember, memberName } from "./config.js";
 import { CONCERT_START_MS } from "./concert.js";
-import { API_BASE, createChannelWebhook, deferred, deleteWebhook, listChannelWebhooks, readCommand, reply } from "./discord.js";
+import {
+  API_BASE,
+  createChannelWebhook,
+  deferred,
+  deleteWebhook,
+  executeWebhook,
+  linkButtonRow,
+  listChannelWebhooks,
+  readCommand,
+  reply,
+} from "./discord.js";
 import { getNotices, getOfficialLive, getStatus } from "./api.js";
 import {
   ALERT_TYPES,
@@ -29,16 +41,18 @@ import {
   broadcastChannelSetEmbed,
   concertEmbed,
   errorEmbed,
+  helpEmbed,
   listEmbed,
   memberStatusEmbed,
   noticesEmbed,
+  noticeTestEmbed,
   removedEmbed,
   setupEmbed,
   statusEmbed,
 } from "./embeds.js";
 import { ensureSnapshot } from "./watch.js";
 import { collectHealth, dashboardPayload } from "./dashboard.js";
-import { REPORT_CHOICES, REPORT_BODY_MAX, REPORT_BODY_MIN, reportCommand } from "./report.js";
+import { REPORT_CHOICES, REPORT_BODY_MAX, REPORT_BODY_MIN, reportCommand, reportStatusAdminCommand, reportStatusCommand } from "./report.js";
 import { replyCommand } from "./reply.js";
 import { recordInteractionEvent } from "./events.js";
 import { MAINTENANCE_EXEMPT, MAINTENANCE_TIMEOUT_MS, maintenanceLockFor, maintenanceNoticeEmbed } from "./maintenance.js";
@@ -193,6 +207,11 @@ export const COMMANDS = [
         name: "목록",
         description: "이 서버에 걸린 공지 알림 확인",
       },
+      {
+        type: 1,
+        name: "테스트",
+        description: "설정한 알림 채널로 테스트 알림 보내 보기",
+      },
     ],
   },
   {
@@ -261,6 +280,18 @@ export const COMMANDS = [
       },
     ],
   },
+  {
+    name: "제보확인",
+    description: "내가 보낸 제보의 처리 상태를 확인해요",
+    type: 1,
+    dm_permission: false,
+  },
+  {
+    name: "도움말",
+    description: "명령어와 3단계 세팅 가이드를 열어요",
+    type: 1,
+    dm_permission: false,
+  },
 ];
 
 export async function runCommand({ interaction, env, fetchImpl = fetch, now = Date.now(), maintenanceTimeoutMs = MAINTENANCE_TIMEOUT_MS }) {
@@ -282,6 +313,9 @@ export async function runCommand({ interaction, env, fetchImpl = fetch, now = Da
   if (name === "공지") return noticeCommand({ env, interaction, fetchImpl, now, guildId, sub, options, resolved });
   if (name === "봇") return botNoticeCommand({ env, interaction, fetchImpl, now, guildId, sub, options, resolved });
   if (name === "제보") return reportCommand({ env, interaction, fetchImpl, now });
+  if (name === "제보확인") return reportStatusCommand({ env, interaction, now });
+  if (name === "제보상태") return reportStatusAdminCommand({ env, interaction, fetchImpl, now });
+  if (name === "도움말") return helpCommand();
   if (name === "답변") return replyCommand({ env, interaction, fetchImpl, now });
 
   return { response: reply({ content: "모르는 명령이에요.", ephemeral: true }) };
@@ -343,8 +377,94 @@ function noticeCommand({ env, interaction, fetchImpl, now, guildId, sub, options
   if (sub === "보기") return viewNotices({ env, fetchImpl, now, options });
   if (sub === "해제") return removeNotice({ env, kv, interaction, fetchImpl, now, guildId, options, resolved });
   if (sub === "목록") return listNotices({ kv, guildId });
+  if (sub === "테스트") return testNotice({ kv, guildId, fetchImpl, now });
 
-  return { response: reply({ content: "`/공지 설정 · 보기 · 해제 · 목록` 중에서 골라 주세요.", ephemeral: true }) };
+  return { response: reply({ content: "`/공지 설정 · 보기 · 해제 · 목록 · 테스트` 중에서 골라 주세요.", ephemeral: true }) };
+}
+
+/** `/도움말` — 명령어 안내와 3단계 세팅 가이드 링크 버튼. */
+function helpCommand() {
+  return {
+    response: reply({
+      embeds: [helpEmbed()],
+      components: [linkButtonRow({ label: "📖 3단계 세팅 가이드 열기", url: GUIDE_URL })],
+      ephemeral: true,
+    }),
+  };
+}
+
+/** `/공지 테스트` — 이 서버에 설정한 알림 채널로 예시 카드를 한 번 보내 봅니다. */
+function testNotice({ kv, guildId, fetchImpl, now }) {
+  if (!guildId) {
+    return { response: reply({ content: "서버 안에서만 쓸 수 있어요.", ephemeral: true }) };
+  }
+  return {
+    response: deferred({ ephemeral: true }),
+    work: async () => {
+      const targets = [];
+      const seen = new Set();
+      try {
+        const subs = await listGuildSubscriptions(kv, guildId);
+        for (const sub of subs) {
+          if (!sub.webhookId || !sub.webhookToken || seen.has(sub.webhookId)) continue;
+          seen.add(sub.webhookId);
+          targets.push({ channelId: String(sub.channelId || ""), webhookId: sub.webhookId, webhookToken: sub.webhookToken });
+        }
+        const broadcast = await getBroadcastChannel(kv, guildId).catch(() => null);
+        if (broadcast && broadcast.webhookId && broadcast.webhookToken && !seen.has(broadcast.webhookId)) {
+          seen.add(broadcast.webhookId);
+          targets.push({
+            channelId: String(broadcast.channelId || ""),
+            webhookId: broadcast.webhookId,
+            webhookToken: broadcast.webhookToken,
+          });
+        }
+      } catch {
+        // 아래에서 설정이 없는 것으로 안내합니다.
+      }
+      if (!targets.length) {
+        return {
+          content: "아직 알림 채널이 없어요. 먼저 `/공지 설정` 으로 알림 받을 채널을 정해 주세요.",
+          embeds: [],
+          components: [],
+        };
+      }
+
+      const payload = { embeds: [noticeTestEmbed({ now })], allowed_mentions: { parse: [] } };
+      let ok = 0;
+      let fail = 0;
+      const okChannels = [];
+      for (const target of targets.slice(0, 10)) {
+        let sent;
+        try {
+          sent = await executeWebhook({
+            webhookId: target.webhookId,
+            webhookToken: target.webhookToken,
+            payload,
+            fetchImpl,
+          });
+        } catch {
+          sent = { ok: false };
+        }
+        if (sent && sent.ok) {
+          ok += 1;
+          if (target.channelId) okChannels.push(`<#${target.channelId}>`);
+        } else {
+          fail += 1;
+        }
+      }
+
+      const lines = [];
+      if (ok > 0) {
+        lines.push(`✅ ${ok}개 채널에 테스트 알림을 보냈어요${okChannels.length ? ` — ${okChannels.join(" ")}` : ""}.`);
+        lines.push("알림이 잘 도착했다면 설정이 끝난 거예요!");
+      }
+      if (fail > 0) {
+        lines.push(`⚠️ ${fail}개 채널에는 보내지 못했어요. 봇에게 그 채널의 **웹훅 관리** 권한이 있는지 확인해 주세요.`);
+      }
+      return { content: lines.join("\n"), embeds: [], components: [] };
+    },
+  };
 }
 
 function setupNotice({ env, kv, interaction, fetchImpl, now, guildId, options, resolved }) {

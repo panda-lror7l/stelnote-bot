@@ -7,6 +7,7 @@
 //   운영자(OWNER_ID) + 타비 & 스텔 서버(OWNER_GUILD_ID) 안에서만 동작합니다.
 
 import { ButtonStyle, ComponentType, deferred, modal, readModalValue, reply, textInput } from "./discord.js";
+import { REPORT_STATUS_COMMAND, markReportAnswered } from "./reportStatus.js";
 
 export const OWNER_ID = "940763046463291472";
 export const OWNER_GUILD_ID = "1546731361757569125";
@@ -77,7 +78,7 @@ export const REPLY_MENU_COMMAND = {
 };
 
 /** 타비 & 스텔 서버에만 등록할 명령들. */
-export const GUILD_COMMANDS = [REPLY_COMMAND, REPLY_MENU_COMMAND];
+export const GUILD_COMMANDS = [REPLY_COMMAND, REPORT_STATUS_COMMAND, REPLY_MENU_COMMAND];
 
 /** \"hhht_41_42918 (1382974908543270933)\" → 이름과 유저 ID. */
 export function parsePersonField(value) {
@@ -107,9 +108,9 @@ export function quoteOf(description) {
 }
 
 /**
- * 제보 카드에서 보낸 사람·봇·원문을 읽습니다. 카드가 아니면 null.
+ * 제보 카드에서 보낸 사람·봇·원문·제보 번호를 읽습니다. 카드가 아니면 null.
  * @param {{embeds?: Array<object>}} message
- * @returns {{userId: string, userName: string, botType: string, quote: string} | null}
+ * @returns {{userId: string, userName: string, botType: string, quote: string, reportId: string} | null}
  */
 export function readReport(message) {
   const embeds = (message && Array.isArray(message.embeds) && message.embeds) || [];
@@ -119,12 +120,15 @@ export function readReport(message) {
     if (!person) continue;
     const { userId, userName } = parsePersonField(person.value);
     if (!userId) continue;
+    const numberField = fields.find((field) => String((field && field.name) || "").includes("제보 번호"));
+    const numberMatch = String((numberField && numberField.value) || "").match(/R-\d{1,8}/);
     return {
       userId,
       userName,
       // 어느 봇인지 못 읽었으면 이 봇(스텔노트 알림 봇)으로 보냅니다 — 카드를 보내는 곳이 여기뿐입니다.
       botType: reportBotType(embed) || REPORT_BOTS.stelnote.value,
       quote: quoteOf(embed.description),
+      reportId: numberMatch ? numberMatch[0] : "",
     };
   }
   return null;
@@ -146,9 +150,10 @@ export function replyButtonRow(botType, userId) {
 }
 
 /** 답변 입력창. 누가 어느 제보에 답하는지 custom_id 에 담아 둡니다. */
-export function replyModal({ botType, userId, messageId = "", quote = "" }) {
+export function replyModal({ botType, userId, messageId = "", quote = "", reportId = "" }) {
+  const number = /^R-\d{1,8}$/.test(String(reportId || "")) ? `:${reportId}` : "";
   return modal({
-    customId: `${REPLY_MODAL_PREFIX}:${botType}:${userId}:${messageId || 0}`,
+    customId: `${REPLY_MODAL_PREFIX}:${botType}:${userId}:${messageId || 0}${number}`,
     title: "제보 답변 보내기",
     components: [
       textInput({
@@ -164,7 +169,7 @@ export function replyModal({ botType, userId, messageId = "", quote = "" }) {
 
 /**
  * 버튼·모달의 custom_id 를 풉니다.
- * @returns {{botType: string, userId: string, messageId: string} | null}
+ * @returns {{botType: string, userId: string, messageId: string, reportId: string} | null}
  */
 export function parseReplyId(customId, prefix = REPLY_BUTTON_PREFIX) {
   const parts = String(customId == null ? "" : customId).split(":");
@@ -172,8 +177,10 @@ export function parseReplyId(customId, prefix = REPLY_BUTTON_PREFIX) {
   const bot = botOf(parts[1]);
   const userId = String(parts[2] || "").replace(/\D/g, "");
   const messageId = String(parts[3] || "").replace(/\D/g, "");
+  const reportRaw = String(parts[4] || "").trim().toUpperCase();
+  const reportId = /^R-\d{1,8}$/.test(reportRaw) ? reportRaw : "";
   if (!bot || !userId) return null;
-  return { botType: bot.value, userId, messageId };
+  return { botType: bot.value, userId, messageId, reportId };
 }
 
 /** 답변 글자 다듬기 — 줄바꿈은 살리고 제어 문자만 걷어냅니다. */
@@ -378,6 +385,16 @@ async function deliverAnswer({ env, interaction, target, answer, fetchImpl = fet
     return { content: `⚠️ ${failureText(dm, botType)}`, embeds: [], components: [] };
   }
 
+  // 답변을 보냈으면 그 제보를 '답변 완료'로 — 제보 번호가 있으면 그 제보를, 없으면 그 사람의 최근 제보를.
+  if (botType === REPORT_BOTS.stelnote.value) {
+    try {
+      const reportId = (target && target.reportId) || (report && report.reportId) || "";
+      await markReportAnswered({ env, reportId, userId: target.userId, now, fetchImpl });
+    } catch {
+      // 상태 갱신에 실패해도 답변 전달은 그대로 성공입니다.
+    }
+  }
+
   const note = await postNote({
     token: env && env.DISCORD_BOT_TOKEN ? env.DISCORD_BOT_TOKEN : token,
     messageId: target.messageId,
@@ -409,7 +426,7 @@ export function replyMenuResponse({ interaction }) {
       ephemeral: true,
     });
   }
-  return replyModal({ botType: report.botType, userId: report.userId, messageId: targetId, quote: report.quote });
+  return replyModal({ botType: report.botType, userId: report.userId, messageId: targetId, quote: report.quote, reportId: report.reportId });
 }
 
 /** 카드 아래 [💬 답변하기] 버튼 — 버튼이 붙은 제보 카드로 입력창을 띄웁니다. */
@@ -427,6 +444,7 @@ export function replyButtonResponse({ interaction }) {
     userId: target.userId,
     messageId: (message && message.id) || target.messageId,
     quote: report && report.userId === target.userId ? report.quote : "",
+    reportId: (report && report.userId === target.userId && report.reportId) || target.reportId || "",
   });
 }
 
@@ -483,6 +501,14 @@ export function replyCommand({ env, interaction, fetchImpl = fetch, now = Date.n
         fetchImpl,
       });
       if (!dm.ok) return { content: `⚠️ ${failureText(dm, botType)}`, embeds: [], components: [] };
+      // 답변을 보냈으면 그 사람의 최근 제보를 '답변 완료'로.
+      if (botType === REPORT_BOTS.stelnote.value) {
+        try {
+          await markReportAnswered({ env, userId, now, fetchImpl });
+        } catch {
+          // 상태 갱신에 실패해도 답변 전달은 그대로 성공입니다.
+        }
+      }
       return { content: `✅ ${userId} 님에게 ${bot.label} 이름으로 답변을 DM 으로 보냈어요.`, embeds: [], components: [] };
     },
   };
