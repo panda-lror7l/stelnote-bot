@@ -120,12 +120,50 @@ test("새 글이 올라오면 구독 채널로 한 번만 보낸다", async () =
   const embed = deliver.sent[0].payload.embeds[0];
   assert.match(embed.url, /1002/);
   assert.equal(embed.color, 0xa9e5ff);
+  assert.equal(deliver.sent[0].payload.content, "🧭 아라하시 타비 · ⏰ 21:00 방송");
+  assert.equal(embed.title, "저녁 9시 방송");
 
   const snapshot = await kv.get("snap:notices", "json");
   assert.ok(snapshot.ids.includes("1002"));
 
   const repeat = await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver: recorder() });
   assert.equal(repeat.notices, 0);
+});
+
+test("카페 공지 알림은 휴대폰 배너용 content 한 줄과 글 제목만 있는 임베드로 나뉜다", async () => {
+  const kv = makeKV({
+    "sub:900:111": JSON.stringify(sub()),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["1001"] }),
+    "snap:live": JSON.stringify({ live: {} }),
+  });
+  const env = envWith(kv, {
+    "/api/notices": () =>
+      jsonResponse({
+        notices: [
+          notice({
+            id: 1002,
+            memberId: "hiyori",
+            memberName: "하나요 히요리",
+            title: "토요일 ! !",
+            preview: "토요일은! 다시 방송에서 만나는 날!!",
+            broadcastTime: "20:00",
+          }),
+          notice({ id: "1001" }),
+        ],
+      }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+  const deliver = recorder();
+  await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+  assert.equal(deliver.sent.length, 1);
+  const payload = deliver.sent[0].payload;
+  assert.equal(payload.content, "👻 하나요 히요리 · ⏰ 20:00 방송");
+  assert.equal(payload.allowed_mentions, undefined);
+  assert.equal(payload.embeds.length, 1);
+  assert.equal(payload.embeds[0].title, "토요일 ! !");
+  assert.doesNotMatch(payload.embeds[0].title, /하나요 히요리|20:00/);
+  assert.match(payload.embeds[0].description, /^> 토요일은!/);
 });
 
 test("알림 종류에 따라 카페 글은 카페·전체 구독에, 생방 시작은 방송·전체 구독에만 보낸다", async () => {
@@ -324,18 +362,22 @@ test("회원 전용 공지는 시각을 못 읽으면 보낸 뒤 대기하고, �
   });
 
   let deliveredOptions = null;
+  let firstPayload = null;
   const deliver = async ({ subscription, payload, ...rest }) => {
     deliveredOptions = rest;
+    firstPayload = payload;
     return { ok: true, status: 200, messageId: "msg-7001" };
   };
   const first = await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
   assert.equal(first.notices, 1);
   assert.equal(deliveredOptions.wait, true, "메시지 id 를 받으려고 wait=true 로 보낸다");
+  assert.equal(firstPayload.content, "🍷 아카네 리제 · 새 공지");
+  assert.equal(firstPayload.embeds[0].title, "오노ㅜ은");
   const saved = await kv.get("state:pending_time", "json");
   assert.equal(saved.items.length, 1);
   assert.equal(saved.items[0].noticeId, "7001");
   assert.deepEqual(saved.items[0].deliveries, [
-    { guildId: "900", channelId: "111", webhookId: "wh1", webhookToken: "tok1", messageId: "msg-7001" },
+    { guildId: "900", channelId: "111", webhookId: "wh1", webhookToken: "tok1", messageId: "msg-7001", mentionText: "" },
   ]);
 
   // 다음 크론에서 StelLight 오늘 일정(방송 시각)이 붙어 내려온다.
@@ -366,7 +408,9 @@ test("회원 전용 공지는 시각을 못 읽으면 보낸 뒤 대기하고, �
   assert.equal(patched.length, 1);
   assert.equal(patched[0].delivery.messageId, "msg-7001");
   assert.equal(patched[0].delivery.webhookId, "wh1");
-  assert.equal(patched[0].payload.embeds[0].title, "🍷 아카네 리제 · ⏰ 18:20 방송 · 오노ㅜ은");
+  assert.equal(patched[0].payload.content, "🍷 아카네 리제 · ⏰ 18:20 방송", "배너 요약에 시간이 채워진다");
+  assert.deepEqual(patched[0].payload.allowed_mentions, { parse: [] }, "수정할 때는 멘션을 다시 울리지 않는다");
+  assert.equal(patched[0].payload.embeds[0].title, "오노ㅜ은", "카드 제목은 글 제목만 유지");
   assert.match(patched[0].payload.embeds[0].description, /📅 오늘 일정 · 18:20/);
   const cleared = await kv.get("state:pending_time", "json");
   assert.deepEqual(cleared.items, []);
@@ -450,19 +494,21 @@ for (const [mentionType, expected] of [
     await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
     assert.equal(deliver.sent.length, 1);
     const payload = deliver.sent[0].payload;
-    assert.equal(payload.content, expected.content);
+    assert.equal(payload.content, `${expected.content} 🧭 아라하시 타비 · 새 공지`, "멘션을 덮지 않고 뒤에 배너 요약을 합친다");
     assert.deepEqual(payload.allowed_mentions, expected.allowed_mentions);
     assert.equal(payload.embeds.length, 1, "임베드는 그대로 함께 간다");
+    assert.equal(payload.embeds[0].title, "공지", "카드 제목은 카페 글 제목만");
   });
 }
 
-test("멘션 설정이 없는 구독은 지금까지처럼 임베드만 보낸다", async () => {
+test("멘션 설정이 없는 구독은 멘션 없이 배너 요약(content)과 임베드를 보낸다", async () => {
   const kv = noticeRunKv(sub());
   const env = noticeRunEnv(kv);
   const deliver = recorder();
   await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
-  assert.equal(deliver.sent[0].payload.content, undefined);
+  assert.equal(deliver.sent[0].payload.content, "🧭 아라하시 타비 · 새 공지");
   assert.equal(deliver.sent[0].payload.allowed_mentions, undefined);
+  assert.equal(deliver.sent[0].payload.embeds[0].title, "공지");
 });
 
 test("멘션:서버장 인데 저장된 id 가 없으면 발송 때 길드에서 읽는다", async () => {
@@ -471,7 +517,7 @@ test("멘션:서버장 인데 저장된 id 가 없으면 발송 때 길드에서
   env.DISCORD_BOT_TOKEN = "bot-token";
   const deliver = recorder();
   await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
-  assert.equal(deliver.sent[0].payload.content, "<@4321>");
+  assert.equal(deliver.sent[0].payload.content, "<@4321> 🧭 아라하시 타비 · 새 공지");
   const guildCall = env.__fetch.calls.find((call) => call.url.includes("/guilds/900"));
   assert.ok(guildCall);
   assert.equal(guildCall.init.headers.authorization, "Bot bot-token");
@@ -491,11 +537,11 @@ test("생방송 시작 알림에도 구독 멘션이 붙는다", async () => {
   const deliver = recorder();
   await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
   assert.equal(deliver.sent.length, 1);
-  assert.equal(deliver.sent[0].payload.content, "@everyone");
+  assert.equal(deliver.sent[0].payload.content, "@everyone", "생방송 알림은 배너 요약 없이 멘션만 그대로");
   assert.match(deliver.sent[0].payload.embeds[0].title, /방송이 시작됐어요|LIVE|🔴/);
 });
 
-test("늦은 일정 PATCH 는 멘션을 다시 달지 않고 임베드만 고친다", async () => {
+test("늦은 일정 PATCH 는 기존 멘션 글자를 유지하고 재핑 없이 배너 시간만 채운다", async () => {
   const pending = () =>
     notice({ id: 7100, memberId: "lize", memberName: "아카네 리제", title: "오늘 방송", preview: null, previewLocked: true, scheduleHint: null });
   const kv = makeKV({
@@ -514,7 +560,8 @@ test("늦은 일정 PATCH 는 멘션을 다시 달지 않고 임베드만 고친
     return { ok: true, status: 200, messageId: "msg-7100" };
   };
   await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
-  assert.equal(sent[0].content, "@everyone", "처음 보낼 때는 한 번 ping 한다");
+  assert.equal(sent[0].content, "@everyone 🍷 아카네 리제 · 새 공지", "처음 보낼 때는 한 번 ping 한다");
+  assert.equal(sent[0].embeds[0].title, "오늘 방송");
 
   const later = envWith(kv, {
     "/api/notices": () =>
@@ -533,9 +580,58 @@ test("늦은 일정 PATCH 는 멘션을 다시 달지 않고 임베드만 고친
     },
   });
   assert.equal(patched.length, 1);
-  assert.equal(patched[0].content, undefined, "수정할 때 content 를 다시 보내지 않아 핑이 유지된다");
+  assert.equal(patched[0].content, "@everyone 🍷 아카네 리제 · ⏰ 18:20 방송", "기존 멘션 글자를 유지하고 시간만 채운다");
+  assert.deepEqual(patched[0].allowed_mentions, { parse: [] }, "수정할 때는 멘션을 다시 울리지 않는다");
+  assert.equal(patched[0].embeds[0].title, "오늘 방송");
+});
+
+test("멘션 정보가 없는 예전 대기 항목은 임베드만 PATCH 한다", async () => {
+  const updated = notice({
+    id: 7101,
+    memberId: "lize",
+    memberName: "아카네 리제",
+    title: "오늘 방송",
+    preview: null,
+    previewLocked: true,
+    scheduleHint: "18:20 · 방송 예정",
+    broadcastTime: "18:20",
+  });
+  const kv = makeKV({
+    "sub:900:111": JSON.stringify(sub()),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["7101"] }),
+    "snap:live": JSON.stringify({ live: {} }),
+    "state:pending_time": JSON.stringify({
+      items: [
+        {
+          noticeId: "7101",
+          memberId: "lize",
+          createdAt: NOW - 60 * 1000,
+          deliveries: [{ guildId: "900", channelId: "111", webhookId: "wh1", webhookToken: "tok1", messageId: "msg-legacy" }],
+        },
+      ],
+    }),
+  });
+  const env = envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [updated] }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+  const patched = [];
+  const result = await runWatch({
+    env,
+    fetchImpl: env.__fetch,
+    now: NOW,
+    deliver: recorder(),
+    patch: async ({ payload }) => {
+      patched.push(payload);
+      return { ok: true, status: 200 };
+    },
+  });
+  assert.equal(result.patched, 1);
+  assert.equal(patched.length, 1);
+  assert.equal(patched[0].content, undefined);
   assert.equal(patched[0].allowed_mentions, undefined);
-  assert.ok(patched[0].embeds.length);
+  assert.equal(patched[0].embeds[0].title, "오늘 방송");
 });
 
 
@@ -556,9 +652,11 @@ test("알림 웹훅 payload 에 봇 이름과 최신 로고(avatar_url)가 함�
   const noticePayload = deliver.sent.find((row) => row.payload.embeds[0].footer.text === "스텔노트 · 비공식").payload;
   assert.equal(noticePayload.username, "스텔노트 알림");
   assert.match(noticePayload.avatar_url, /\/assets\/logo-512\.png$/);
-  assert.match(noticePayload.embeds[0].title, /^☁️ 아오쿠모 린 · /);
+  assert.equal(noticePayload.content, "☁️ 아오쿠모 린 · 새 공지");
+  assert.equal(noticePayload.embeds[0].title, "공지");
   const livePayload = deliver.sent.find((row) => row.payload.embeds[0].title === "🔴 방송이 시작됐어요").payload;
   assert.equal(livePayload.username, "스텔노트 알림");
   assert.match(livePayload.avatar_url, /\/assets\/logo-512\.png$/);
   assert.match(livePayload.embeds[0].author.name, /^🧭 아라하시 타비$/);
+  assert.equal(livePayload.content, undefined, "생방송 알림은 배너 요약 없이 기존 그대로");
 });

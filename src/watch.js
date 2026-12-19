@@ -5,7 +5,8 @@ import { getNotices, getStatus } from "./api.js";
 import { mentionPayload } from "./broadcast.js";
 import { LOGO_URL, WEBHOOK_NAME } from "./config.js";
 import { API_BASE, editWebhookMessage, executeWebhook } from "./discord.js";
-import { liveAlertEmbed, noticeAlertEmbed } from "./embeds.js";
+import { liveAlertEmbed, noticeAlertContent, noticeAlertEmbed } from "./embeds.js";
+import { truncate } from "./format.js";
 import { noticeTimeLabel } from "./noticeTime.js";
 import {
   KEY,
@@ -115,12 +116,24 @@ export async function ensureSnapshot(env, { fetchImpl = fetch, now = Date.now() 
   return true;
 }
 
-/** 구독의 멘션 설정을 발송 payload 에 얹습니다. 설정이 없으면 그대로(임베드만). */
+/** 구독의 멘션 설정을 발송 payload 에 얹습니다. 설정이 없으면 그대로(임베드만).
+ *  content 에 배너 요약 한 줄이 있으면 멘션이 덮어쓰지 않고 "{멘션} {요약}" 으로 합쳐집니다. */
 export function withMention(payload, subscription, ownerId = "") {
   const mentionType = subscription && subscription.mentionType ? subscription.mentionType : "none";
   if (mentionType === "none") return payload;
   const mention = mentionPayload({ ...subscription, mentionType }, ownerId);
-  return mention ? { ...payload, ...mention } : payload;
+  if (!mention) return payload;
+  const summary = typeof payload.content === "string" ? payload.content.trim() : "";
+  const content = truncate([mention.content, summary].filter(Boolean).join(" "), 2000);
+  return { ...payload, ...mention, content };
+}
+
+/** 구독에 걸린 멘션 문구만 돌려줍니다(멘션 설정이 없으면 빈 문자열). */
+export function mentionTextFor(subscription, ownerId = "") {
+  const mentionType = subscription && subscription.mentionType ? subscription.mentionType : "none";
+  if (mentionType === "none") return "";
+  const mention = mentionPayload({ ...subscription, mentionType }, ownerId);
+  return mention ? mention.content : "";
 }
 
 /** 서버장 id — `/공지 설정` 때 저장해 두고, 없으면 봇 토큰으로 한 번 조회합니다. */
@@ -146,9 +159,16 @@ async function guildOwnerId({ guildId, env, fetchImpl, cache }) {
   return ownerId;
 }
 
-/** 웹훅 메시지에도 봇 이름과 최신 로고를 입혀 기본 프로필로 나가지 않게 합니다. */
-export function alertPayload(embed) {
-  return { username: WEBHOOK_NAME, avatar_url: LOGO_URL, embeds: [embed] };
+/** 웹훅 메시지에도 봇 이름과 최신 로고를 입혀 기본 프로필로 나가지 않게 합니다.
+ *  content 로 넘긴 한 줄 요약은 휴대폰 알림 배너에 먼저 뜨고, 임베드는 채팅방 카드로 이어집니다. */
+export function alertPayload(embed, content = "") {
+  const line = truncate(content, 2000);
+  return {
+    username: WEBHOOK_NAME,
+    avatar_url: LOGO_URL,
+    ...(line ? { content: line } : {}),
+    embeds: [embed],
+  };
 }
 
 async function defaultDeliver({ subscription, payload, fetchImpl, wait = false }) {
@@ -256,10 +276,19 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
         kept.push(entry);
         continue;
       }
-      const payload = { embeds: [noticeAlertEmbed(updated)] };
-      // 제목만 채우는 PATCH — content·allowed_mentions 를 보내지 않아 이미 울린 핑은 그대로 둡니다.
+      const embed = noticeAlertEmbed(updated);
+      const summary = noticeAlertContent(updated);
+      // 시각이 확정되면 배너 요약(content)의 시간만 새로 씁니다.
+      // 이미 울린 핑은 다시 울리지 않게 allowed_mentions 를 비우고, 기존 content 의 멘션 글자도 그대로 유지합니다.
+      // (멘션 정보를 저장하지 않은 예전 대기 항목은 예전처럼 임베드만 PATCH 합니다.)
       const stillWaiting = [];
       for (const delivery of entry.deliveries) {
+        const hasMentionInfo = typeof delivery.mentionText === "string";
+        const mentionText = hasMentionInfo ? delivery.mentionText.trim() : "";
+        const content = truncate([mentionText, summary].filter(Boolean).join(" "), 2000);
+        const payload = hasMentionInfo
+          ? { content, allowed_mentions: { parse: [] }, embeds: [embed] }
+          : { embeds: [embed] };
         let response = null;
         try {
           response = await patch({ delivery, payload, fetchImpl });
@@ -284,14 +313,12 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
   const deliverTo = async (subscription, payload, options = {}) => {
     const id = `${subscription.guildId}:${subscription.channelId}`;
     if (dead.has(id)) return null;
-    // 구독에 멘션이 걸려 있으면 본문 content + allowed_mentions 를 함께 보냅니다.
-    const sendable = withMention(
-      payload,
-      subscription,
+    const ownerId =
       subscription.mentionType === "owner" && !subscription.mentionOwnerId
         ? await guildOwnerId({ guildId: String(subscription.guildId || ""), env, fetchImpl, cache: ownerCache })
-        : ""
-    );
+        : "";
+    // 구독에 멘션이 걸려 있으면 content + allowed_mentions 를 함께 보냅니다(배너 요약이 있으면 멘션 뒤에 합칩니다).
+    const sendable = withMention(payload, subscription, ownerId);
     let response;
     try {
       response = await deliver({ subscription, payload: sendable, fetchImpl, ...options });
@@ -299,7 +326,9 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
       result.failed += 1;
       return null;
     }
-    if (response && response.ok) return response;
+    if (response && response.ok) {
+      return { ...response, mentionText: mentionTextFor(subscription, ownerId) };
+    }
     const code = response ? response.status : 0;
     if (code === 404 || code === 401 || code === 403) {
       // 채널이 사라졌거나 웹훅이 지워졌습니다 — 구독을 정리합니다.
@@ -315,7 +344,7 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
   let pendingAdded = false;
   const ordered = freshNotices.slice().sort((a, b) => (a.timestampMs || 0) - (b.timestampMs || 0));
   for (const notice of ordered) {
-    const payload = alertPayload(noticeAlertEmbed(notice));
+    const payload = alertPayload(noticeAlertEmbed(notice), noticeAlertContent(notice));
     for (const subscription of subscriptions) {
       if (!matchesSubscription(subscription, notice)) continue;
       const response = await deliverTo(subscription, payload, { wait: true });
@@ -333,6 +362,7 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
         webhookId: subscription.webhookId,
         webhookToken: subscription.webhookToken,
         messageId: String(response.messageId),
+        mentionText: typeof response.mentionText === "string" ? response.mentionText : "",
       });
       pendingAdded = true;
     }

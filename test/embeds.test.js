@@ -5,6 +5,7 @@ import {
   listEmbed,
   memberStatusEmbed,
   noticesEmbed,
+  noticeAlertContent,
   noticeAlertEmbed,
   setupEmbed,
   statusEmbed,
@@ -229,86 +230,116 @@ test("카페 알림은 제목 아래 본문 앞부분만 간결하게 보여 준
   assert.equal(embed.fields, undefined);
   assert.equal(embed.author, undefined);
   assert.equal(embed.footer.text, "스텔노트 · 비공식");
-  assert.equal(embed.title, "🧭 아라하시 타비 · ⏰ 21:00 방송 · 오늘 방송!");
+  assert.equal(embed.title, "오늘 방송!", "채팅방 카드 제목은 카페 글 제목만");
+  assert.equal(noticeAlertContent(target), "🧭 아라하시 타비 · ⏰ 21:00 방송", "배너 문구에 멤버 이름과 방송 시간");
   // 상대 시각 줄·긴 KST 날짜 표기는 더 이상 쓰지 않는다.
   assert.doesNotMatch(embed.description, /🕐|<t:\d+:R>/);
   assert.doesNotMatch(embed.description, /KST/);
   assert.doesNotMatch(embed.description, /12월 13일/);
 });
 
-test("카페 알림은 제목 맨 앞에만 멤버 이름을 두고 author·게시판 필드를 붙이지 않는다", () => {
-  const embed = noticeAlertEmbed(notice({ id: 4010, memberId: "rin", memberName: "아오쿠모 린", menuName: "⭐│린" }));
+test("카페 알림 임베드 제목은 카페 글 제목만 두고 멤버 이름은 배너 문구에만 넣는다", () => {
+  const target = notice({ id: 4010, memberId: "rin", memberName: "아오쿠모 린", menuName: "⭐│린", title: "오늘 방송!" });
+  const embed = noticeAlertEmbed(target);
   assert.equal(embed.author, undefined);
-  assert.equal(embed.title, "☁️ 아오쿠모 린 · 공지");
+  assert.equal(embed.title, "오늘 방송!");
   assert.equal(embed.fields, undefined);
-  assert.doesNotMatch(JSON.stringify(embed), /게시판|⭐│린/);
+  assert.equal(noticeAlertContent(target), "☁️ 아오쿠모 린 · 새 공지");
+  assert.doesNotMatch(JSON.stringify(embed), /게시판|⭐│린|아오쿠모/);
 });
 
-test("멤버 이름을 모르는 예외 글은 제목에 억지 이름을 붙이지 않는다", () => {
-  const unknown = noticeAlertEmbed(notice({ id: 4011, memberId: "nobody-999", memberName: "", title: "공지" }));
+test("멤버 이름을 모르는 예외 글은 배너 문구에도 억지 이름을 붙이지 않는다", () => {
+  const unknownTarget = notice({ id: 4011, memberId: "nobody-999", memberName: "", title: "공지" });
+  const unknown = noticeAlertEmbed(unknownTarget);
   assert.equal(unknown.title, "공지");
   assert.equal(unknown.author, undefined);
+  assert.equal(noticeAlertContent(unknownTarget), "새 공지");
 
   // 이름이 비어 있어도 아는 멤버 id 면 config 에서 이름을 채웁니다.
-  const viaId = noticeAlertEmbed(notice({ id: 4012, memberId: "rin", memberName: "", title: "공지" }));
-  assert.equal(viaId.title, "☁️ 아오쿠모 린 · 공지");
+  const viaIdTarget = notice({ id: 4012, memberId: "rin", memberName: "", title: "공지" });
+  assert.equal(noticeAlertEmbed(viaIdTarget).title, "공지");
+  assert.equal(noticeAlertContent(viaIdTarget), "☁️ 아오쿠모 린 · 새 공지");
 
-  const blank = noticeAlertEmbed(notice({ id: 4013, memberName: "   ", title: "공지" }));
-  assert.equal(blank.title, "🧭 아라하시 타비 · 공지");
+  const blankTarget = notice({ id: 4013, memberName: "   ", title: "공지" });
+  assert.equal(noticeAlertEmbed(blankTarget).title, "공지");
+  assert.equal(noticeAlertContent(blankTarget), "🧭 아라하시 타비 · 새 공지");
 });
 
-test("멤버 이름이 아주 길어도 제목이 256자를 넘지 않는다", () => {
-  const embed = noticeAlertEmbed(
-    notice({ id: 4014, title: "긴 이름", memberName: "아주긴이름".repeat(80), broadcastTime: "19:00" })
-  );
+test("멤버 이름이 아주 길어도 배너 문구·제목이 디스코드 한도를 넘지 않는다", () => {
+  const target = notice({ id: 4014, title: "긴 이름", memberName: "아주긴이름".repeat(80), broadcastTime: "19:00" });
+  const embed = noticeAlertEmbed(target);
   assertEmbedLimits(embed);
-  assert.ok(embed.title.length <= LIMITS.title);
+  assert.equal(embed.title, "긴 이름");
+  assert.ok(embed.title.length <= 200);
+  const content = noticeAlertContent(target);
+  assert.ok(content.endsWith(" · ⏰ 19:00 방송"));
+  assert.ok(content.length < 2000);
 });
 
-test("공지 알림 제목 앞에 방송 시각·휴방을 붙인다", () => {
-  const locked = noticeAlertEmbed(
-    notice({
-      id: 4101,
-      title: "오노ㅜ은",
-      preview: null,
-      previewLocked: true,
-      scheduleHint: "18:20 · 저챗 + 크랙 광고 방송 예정",
-      broadcastTime: "18:20",
-    })
-  );
-  assert.equal(locked.title, "🧭 아라하시 타비 · ⏰ 18:20 방송 · 오노ㅜ은");
+test("공지 알림 배너 문구에 방송 시각·휴방을 붙이고 제목은 글 제목만 둔다", () => {
+  const lockedTarget = notice({
+    id: 4101,
+    title: "오노ㅜ은",
+    preview: null,
+    previewLocked: true,
+    scheduleHint: "18:20 · 저챗 + 크랙 광고 방송 예정",
+    broadcastTime: "18:20",
+  });
+  assert.equal(noticeAlertEmbed(lockedTarget).title, "오노ㅜ은");
+  assert.equal(noticeAlertContent(lockedTarget), "🧭 아라하시 타비 · ⏰ 18:20 방송");
 
   // API 에 broadcastTime 이 없어도 StelLight 일정 힌트에서 읽는다.
-  const viaHint = noticeAlertEmbed(
-    notice({ id: 4102, title: "오늘 방송", preview: null, previewLocked: true, scheduleHint: "18:20 · 저챗" })
-  );
-  assert.equal(viaHint.title, "🧭 아라하시 타비 · ⏰ 18:20 방송 · 오늘 방송");
+  const viaHintTarget = notice({ id: 4102, title: "오늘 방송", preview: null, previewLocked: true, scheduleHint: "18:20 · 저챗" });
+  assert.equal(noticeAlertEmbed(viaHintTarget).title, "오늘 방송");
+  assert.equal(noticeAlertContent(viaHintTarget), "🧭 아라하시 타비 · ⏰ 18:20 방송");
 
-  const titleTime = noticeAlertEmbed(notice({ id: 4103, title: "저녁 8시 반에 봐요!", preview: null, previewLocked: true }));
-  assert.equal(titleTime.title, "🧭 아라하시 타비 · ⏰ 20:30 방송 · 저녁 8시 반에 봐요!");
+  const titleTimeTarget = notice({ id: 4103, title: "저녁 8시 반에 봐요!", preview: null, previewLocked: true });
+  assert.equal(noticeAlertContent(titleTimeTarget), "🧭 아라하시 타비 · ⏰ 20:30 방송");
 
-  const dayOff = noticeAlertEmbed(notice({ id: 4104, title: "오늘은 휴방입니다", tags: ["휴방"], preview: null, previewLocked: true }));
-  assert.equal(dayOff.title, "🧭 아라하시 타비 · 😴 오늘 휴방 · 오늘은 휴방입니다");
+  const dayOffTarget = notice({ id: 4104, title: "오늘은 휴방입니다", tags: ["휴방"], preview: null, previewLocked: true });
+  assert.equal(noticeAlertEmbed(dayOffTarget).title, "오늘은 휴방입니다");
+  assert.equal(noticeAlertContent(dayOffTarget), "🧭 아라하시 타비 · 😴 오늘 휴방");
 
-  const rin = noticeAlertEmbed(
-    notice({
-      id: 4106,
-      memberId: "rin",
-      memberName: "아오쿠모 린",
-      title: "오늘 방송!",
-      preview: "오후 7시쯤에 옵니다! 오늘은 멤버들이랑 멧챠 코와이한 게임을 할거에요 이따 봐요 쿠리미들!! (그리고 18~20일은 휴방이에요!)",
-      broadcastTime: "19:00",
-      dayOff: false,
-      dayOffLabel: "18~20일 휴방",
-    })
-  );
-  assert.equal(rin.title, "☁️ 아오쿠모 린 · ⏰ 19:00 방송 · 😴 18~20일 휴방 · 오늘 방송!");
+  const rin = notice({
+    id: 4106,
+    memberId: "rin",
+    memberName: "아오쿠모 린",
+    title: "오늘 방송!",
+    preview: "오후 7시쯤에 옵니다! 오늘은 멤버들이랑 멧챠 코와이한 게임을 할거에요 이따 봐요 쿠리미들!! (그리고 18~20일은 휴방이에요!)",
+    broadcastTime: "19:00",
+    dayOff: false,
+    dayOffLabel: "18~20일 휴방",
+  });
+  assert.equal(noticeAlertEmbed(rin).title, "오늘 방송!");
+  assert.equal(noticeAlertContent(rin), "☁️ 아오쿠모 린 · ⏰ 19:00 방송 · 😴 18~20일 휴방");
 });
 
-test("제목이 아주 길어도 멤버 이름·방송 시간이 앞에 남고 디스코드 한도를 넘지 않는다", () => {
-  const long = noticeAlertEmbed(notice({ id: 4105, title: "아주 긴 제목 ".repeat(60), preview: "20:00 방송" }));
-  assert.match(long.title, /^🧭 아라하시 타비 · ⏰ 20:00 방송 · /);
-  assert.ok(long.title.length <= LIMITS.title);
+test("배너 문구는 시간·휴방 정보가 없으면 멤버 이름 · 새 공지로 채운다", () => {
+  assert.equal(
+    noticeAlertContent(notice({ id: 4110, memberId: "hiyori", memberName: "하나요 히요리", title: "토요일 ! !", broadcastTime: "20:00" })),
+    "👻 하나요 히요리 · ⏰ 20:00 방송"
+  );
+  assert.equal(
+    noticeAlertContent(notice({ id: 4111, memberId: "hiyori", memberName: "하나요 히요리", title: "오늘은 휴방", tags: ["휴방"], dayOff: true, dayOffLabel: "오늘 휴방" })),
+    "👻 하나요 히요리 · 😴 오늘 휴방"
+  );
+  assert.equal(
+    noticeAlertContent(notice({ id: 4112, memberId: "rin", memberName: "아오쿠모 린", title: "주말 공지" })),
+    "☁️ 아오쿠모 린 · 새 공지"
+  );
+  assert.equal(noticeAlertContent(notice({ id: 4113, memberId: "nobody-999", memberName: "", title: "공지" })), "새 공지");
+  assert.equal(
+    noticeAlertContent(notice({ id: 4114, memberId: "nobody-999", memberName: "외부인", title: "공지", broadcastTime: "19:00" })),
+    "외부인 · ⏰ 19:00 방송"
+  );
+});
+
+test("제목이 아주 길어도 배너 문구에 멤버 이름·방송 시간이 남고, 카드 제목은 200자 안으로 자른다", () => {
+  const target = notice({ id: 4105, title: "아주 긴 제목 ".repeat(60), preview: "20:00 방송" });
+  const long = noticeAlertEmbed(target);
+  assert.equal(noticeAlertContent(target), "🧭 아라하시 타비 · ⏰ 20:00 방송");
+  assert.match(long.title, /^아주 긴 제목 /);
+  assert.ok(long.title.length <= 200);
   assertEmbedLimits(long);
 });
 
@@ -409,19 +440,21 @@ test("멤버 15명 모두 오시마크를 갖고, 알림 제목·생방 알림 �
   assert.equal(memberEmoji("rin"), "☁️");
   assert.equal(memberEmoji("nobody-999"), "");
 
-  const rang = noticeAlertEmbed(
-    notice({ id: 4200, memberId: "rang", memberName: "코가네 랑", title: "오늘방송은요!!!!!!!", broadcastTime: "16:30" })
-  );
-  assert.equal(rang.title, "🐯 코가네 랑 · ⏰ 16:30 방송 · 오늘방송은요!!!!!!!");
+  const rangTarget = notice({ id: 4200, memberId: "rang", memberName: "코가네 랑", title: "오늘방송은요!!!!!!!", broadcastTime: "16:30" });
+  const rang = noticeAlertEmbed(rangTarget);
+  assert.equal(rang.title, "오늘방송은요!!!!!!!");
+  assert.equal(noticeAlertContent(rangTarget), "🐯 코가네 랑 · ⏰ 16:30 방송");
   assertEmbedLimits(rang);
 
   // 이름이 비어 멤버 id 로 이름을 채우는 경우에도 같은 오시마크가 붙는다.
-  const viaId = noticeAlertEmbed(notice({ id: 4201, memberId: "mary", memberName: "", title: "공지" }));
-  assert.equal(viaId.title, "🪡 토키노 메리 · 공지");
+  const viaIdTarget = notice({ id: 4201, memberId: "mary", memberName: "", title: "공지" });
+  assert.equal(noticeAlertEmbed(viaIdTarget).title, "공지");
+  assert.equal(noticeAlertContent(viaIdTarget), "🪡 토키노 메리 · 새 공지");
 
   // 모르는 멤버 id 는 오시마크 없이 받은 이름만 쓴다.
-  const unknown = noticeAlertEmbed(notice({ id: 4202, memberId: "nobody-999", memberName: "외부인", title: "공지" }));
-  assert.equal(unknown.title, "외부인 · 공지");
+  const unknownTarget = notice({ id: 4202, memberId: "nobody-999", memberName: "외부인", title: "공지" });
+  assert.equal(noticeAlertEmbed(unknownTarget).title, "공지");
+  assert.equal(noticeAlertContent(unknownTarget), "외부인 · 새 공지");
 
   const live = liveAlertEmbed(
     {

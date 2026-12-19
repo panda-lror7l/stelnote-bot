@@ -11,7 +11,7 @@ import {
   memberLabelWithEmoji,
 } from "./config.js";
 import { clampLines, durationText, elapsedText, numberText, timeAgo, timeFull, timeShort, toUnixSeconds, truncate } from "./format.js";
-import { noticeTitleWithTime } from "./noticeTime.js";
+import { noticeTimeLabel } from "./noticeTime.js";
 import { normalizeTypes } from "./store.js";
 
 // /공지 설정 의 '종류' 선택지와 안내 문구
@@ -262,7 +262,7 @@ export function noticesEmbed(payload, { now = Date.now(), label = "" } = {}) {
   };
 }
 
-/** 제목 맨 앞에 붙일 멤버 이름. 모바일·PC 푸시 배너에는 author 가 안 보여서 제목에도 이름을 둡니다.
+/** 멤버 오시마크·이름 표기("☁️ 아오쿠모 린"). 푸시 배너에는 author 가 안 보여서 한 줄 요약에 넣습니다.
  *  이름을 알 수 없는 예외 글에는 억지로 "알 수 없는 멤버" 나 id 를 붙이지 않습니다. */
 function noticeMemberLabel(notice) {
   const given = typeof notice.memberName === "string" ? notice.memberName.trim() : "";
@@ -271,14 +271,22 @@ function noticeMemberLabel(notice) {
   return member ? memberLabelWithEmoji(member.id, member.name) : "";
 }
 
-/** 새 카페 글이 올라왔을 때 웹훅으로 보내는 임베드. 제목 바로 아래에 본문 앞부분이 이어집니다.
- *  멤버 이름은 제목 맨 앞에만 두고(author 는 중복이라 넣지 않음), 상대 시각 줄은 빼서
- *  제목·방송 시간과 카페 내용 사이가 끊기지 않게 합니다. 하단은 '스텔노트 · 비공식'만 둡니다.
- *  제목은 "☁️ 아오쿠모 린 · ⏰ 18:20 방송 · 공지 제목" 처럼 멤버 오시마크·이름과 방송 예정 시각·휴방을 앞에 둡니다. */
-export function noticeAlertEmbed(notice) {
+/** 메시지 본문(content)에 넣는 휴대폰 알림 배너 한 줄 요약.
+ *  "👻 하나요 히요리 · ⏰ 20:00 방송", "👻 하나요 히요리 · 😴 오늘 휴방",
+ *  시간·휴방 정보가 없으면 "☁️ 아오쿠모 린 · 새 공지" 처럼 멤버 뒤에 '새 공지'를 붙입니다. */
+export function noticeAlertContent(notice) {
   const memberLabel = noticeMemberLabel(notice);
+  const timeLabel = noticeTimeLabel(notice);
+  if (!memberLabel) return timeLabel || "새 공지";
+  return `${memberLabel} · ${timeLabel || "새 공지"}`;
+}
+
+/** 새 카페 글이 올라왔을 때 웹훅으로 보내는 임베드. 카드 제목은 카페 글 제목만 둡니다.
+ *  멤버 이름과 방송 시각은 메시지 content 한 줄 요약에만 넣어, 휴대폰 알림 배너에는 그 한 줄만 뜨고
+ *  채팅방 안에서는 제목과 위아래가 겹치지 않게 합니다(author·상대 시각 줄·게시판 필드 없음). */
+export function noticeAlertEmbed(notice) {
   const embed = {
-    title: noticeTitleWithTime(notice.title, notice, memberLabel),
+    title: truncate(notice.title || "(제목 없음)", 200),
     url: notice.url,
     color: memberColor(notice.memberId),
     footer: { text: "스텔노트 · 비공식" },
