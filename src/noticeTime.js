@@ -49,17 +49,48 @@ function collectTimes(text, pattern) {
       minute = Number(match[3]);
     }
     const clock = toClock(meridiem, rawHour, Number(rawHour), minute);
-    if (clock) found.push({ index: match.index, clock });
+    if (clock) found.push({ index: match.index, end: match.index + match[0].length, clock });
   }
   return found;
 }
 
-/** 글에서 가장 먼저 나오는 방송 시각을 "HH:MM" 으로 돌려줍니다. 없으면 null. */
+// "7시 예정이 정정되어서 ... 8시", "7시 -> 8시", "7시에서 8시로 변경", "원래 7시였는데 8시" 처럼
+// 앞 시각이 정정·변경·취소된 옛 시각이면 건너뛰고 뒤에 나온 실제 방송 시각을 고릅니다.
+const TIME_ARROW = /(?:->|=>|→|⇒|➡|▶|↦|＞)/;
+const CHANGE_VERB = "(?:변경|정정|수정|바뀌|바꾸|바꿔|바뀐|바꾼|미뤄|미루|당겨|당기|옮겨|옮기|앞당|연기|늦춰|늦추)";
+const NEXT_IS_CHANGED_TIME = new RegExp(`^\\s*(?:로|으로)\\s*${CHANGE_VERB}`);
+const DESTINATION_CHANGE = new RegExp(`(?:로|으로)\\s*${CHANGE_VERB}[가-힣]*`, "g");
+const SUPERSEDE_WORDS =
+  /정정|변경|수정|바뀜|바꿈|취소|말고|아니라|아니고|대신|빼고|미뤄|미루|당겨|당기|옮겨|앞당|연기|늦어|밀려|밀렸|였는데|었는데|이었는데|였으나|었으나|이었으나|였지만|었지만|였는디|었는디|예정이었|하려고했|할려고했/;
+
+function supersededByNext(text, current, next) {
+  const between = text.slice(current.end, next.index);
+  // "7시 -> 8시", "7시 → 8시"
+  if (TIME_ARROW.test(between)) return true;
+  // "7시에서 8시로 변경", "7시 방송이 8시로 변경" — 뒤 시각이 바뀐 새 시각입니다.
+  if (
+    between.length <= 24 &&
+    !/[.!?。\n]/.test(between) &&
+    NEXT_IS_CHANGED_TIME.test(text.slice(next.end, next.end + 24))
+  ) {
+    return true;
+  }
+  // "11시 스페이스로 변경되었어요"처럼 시각 뒤에 붙은 "~로 변경"은 그 시각이 새 시각이라는 말이라 빼고 봅니다.
+  const spoken = between.slice(0, 80).replace(DESTINATION_CHANGE, " ").replace(/\s+/g, "");
+  return SUPERSEDE_WORDS.test(spoken);
+}
+
+/** 글에서 방송 시각을 "HH:MM" 으로 돌려줍니다. 없으면 null. 정정·변경 문맥이 있으면 바뀐 뒤 시각을 씁니다. */
 export function extractBroadcastTime(text) {
-  const found = [...collectTimes(text, KOREAN_TIME), ...collectTimes(text, COLON_TIME)].sort(
+  const value = String(text || "");
+  const found = [...collectTimes(value, KOREAN_TIME), ...collectTimes(value, COLON_TIME)].sort(
     (a, b) => a.index - b.index
   );
-  return found.length ? found[0].clock : null;
+  for (let i = 0; i < found.length; i++) {
+    if (i + 1 < found.length && supersededByNext(value, found[i], found[i + 1])) continue;
+    return found[i].clock;
+  }
+  return null;
 }
 
 export function isDayOffText(text) {

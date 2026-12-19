@@ -33,6 +33,40 @@ test("여러 시각이 있으면 먼저 나온 시각을 쓴다", () => {
   assert.equal(extractBroadcastTime(text), "21:00");
 });
 
+test("정정·변경되기 전 시각은 건너뛰고 실제 방송 시각을 고른다", () => {
+  const hiyori =
+    "토요일은! 다시 방송에서 만나는 날!!👻 낮 회의루 7시 예정이 정정되어서 미리 공지드려요!! 이따 오후 8시 방송에서 만나요 도리!! 오늘은.. 새벽까지 오래 같이 함께해요...🦉🌕";
+  assert.equal(extractBroadcastTime(hiyori), "20:00");
+  assert.equal(extractBroadcastTime("7시 예정이 정정되어서 오후 8시 방송"), "20:00");
+  assert.equal(extractBroadcastTime("7시 -> 8시"), "20:00");
+  assert.equal(extractBroadcastTime("7시 → 8시"), "20:00");
+  assert.equal(extractBroadcastTime("7시에서 8시로 변경"), "20:00");
+  assert.equal(extractBroadcastTime("원래 7시였는데 8시에 킬게요"), "20:00");
+  assert.equal(extractBroadcastTime("7시 예정이었으나 8시로 미뤄졌어요"), "20:00");
+  assert.equal(extractBroadcastTime("7시 취소하고 8시에 봐요"), "20:00");
+  assert.equal(extractBroadcastTime("7시 -> 8시 -> 9시"), "21:00");
+  assert.equal(extractBroadcastTime("7시 방송이 8시로 변경되었어요"), "20:00");
+  // 정정·변경 문맥이 없으면 첫 번째 방송 시각을 그대로 쓴다.
+  assert.equal(extractBroadcastTime("오늘 7시 방송! 10시에 게임 바꿀게요"), "19:00");
+  // "11시로 변경"은 11시가 새 시각이라는 뜻이라, 뒤에 나온 다른 날 시각으로 넘어가지 않는다.
+  assert.equal(
+    extractBroadcastTime("오늘은 11시 스페이스로 변경되었어요! 토요일은 7시부터 오래 봐요"),
+    "23:00"
+  );
+});
+
+test("정정된 히요리 공지 알림 제목에는 실제 방송 시각이 붙는다", () => {
+  const notice = {
+    title: "토요일 ! !",
+    preview:
+      "토요일은! 다시 방송에서 만나는 날!!👻 낮 회의루 7시 예정이 정정되어서 미리 공지드려요!! 이따 오후 8시 방송에서 만나요 도리!! 오늘은.. 새벽까지 오래 같이 함께해요...🦉🌕",
+    dayOff: false,
+    dayOffLabel: null,
+  };
+  assert.equal(noticeBroadcastTime(notice), "20:00");
+  assert.equal(noticeTimeLabel(notice), "⏰ 20:00 방송");
+});
+
 test("휴방·결방 표현", () => {
   assert.equal(isDayOffText("오늘은 휴방입니다"), true);
   assert.equal(isDayOffText("류방 공지"), true);
