@@ -22,6 +22,28 @@ test("GET /guide — 모바일 3단계 세팅 가이드 페이지를 200 으로 
   assert.match(html, /\/봇 공지받기/);
   assert.ok(html.includes(INVITE_URL.replace(/&/g, "&amp;")), "초대 링크");
   assert.match(html, /비공식/);
+  // 모던 프로 다크 리디자인 — 딥 블랙 배경과 STEP 01·02·03 모노 배지
+  assert.match(html, /#09090b/);
+  assert.match(html, /STEP 01/);
+  assert.match(html, /STEP 02/);
+  assert.match(html, /STEP 03/);
+  // 필수 권한 4가지
+  assert.match(html, /웹훅 관리/);
+  assert.match(html, /채널 보기/);
+  assert.match(html, /메시지 보내기/);
+  assert.match(html, /링크 임베드/);
+  // 실제 명령어와 예시
+  assert.match(html, /\/공지 설정 채널:#스텔공지 종류:전체/);
+  assert.match(html, /\/공지 목록/);
+  assert.match(html, /\/공지 해제/);
+  assert.match(html, /\/봇 공지받기 수신:받기/);
+  assert.match(html, /\/봇 공지받기 수신:받지 않기/);
+  for (const label of ["채널", "멤버", "종류", "중요만", "멘션"]) {
+    assert.ok(html.includes(`<code>${label}</code>`), `옵션 ${label}`);
+  }
+  for (const cmd of ["/상태", "/공지 보기", "/콘서트", "/대시보드", "/제보", "/제보확인", "/도움말", "/공지 목록"]) {
+    assert.ok(html.includes(`<code>${cmd}</code>`), `명령어 ${cmd}`);
+  }
   // 공개 페이지에는 운영 사정을 적지 않는다
   assert.doesNotMatch(html, /한도|인증 없음|인증없음|무료 티어|KV/);
 });
