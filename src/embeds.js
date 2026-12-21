@@ -5,20 +5,11 @@ import {
   BROADCAST_FOOTER,
   DISCLAIMER,
   NOTICE_MEMBERS,
-  SITE_URL,
   SOURCE_URL,
   findMember,
   memberColor,
   memberLabelWithEmoji,
 } from "./config.js";
-import {
-  CONCERT_CHANNEL_URL,
-  CONCERT_COLOR,
-  CONCERT_LIVE_URL,
-  CONCERT_MEMBER,
-  CONCERT_TITLE,
-  concertStatus,
-} from "./concert.js";
 import { clampLines, durationText, elapsedText, numberText, timeAgo, timeFull, timeShort, toUnixSeconds, truncate } from "./format.js";
 import { noticeTimeLabel } from "./noticeTime.js";
 import { normalizeTypes } from "./store.js";
@@ -310,17 +301,14 @@ export function noticeAlertEmbed(notice) {
 /** 새 생방송이 켜졌을 때 보내는 임베드. */
 export function liveAlertEmbed(row, { now = Date.now() } = {}) {
   const info = row.live || {};
-  const isOfficial = row.memberId === CONCERT_MEMBER.id;
   const embed = {
     author: {
-      name: isOfficial
-        ? `${CONCERT_MEMBER.emoji} ${CONCERT_MEMBER.name}`
-        : memberLabelWithEmoji(row.memberId, row.memberName) || row.memberName,
+      name: memberLabelWithEmoji(row.memberId, row.memberName) || row.memberName,
     },
-    title: isOfficial ? "🎄 스텔라이브 공식 채널 방송이 시작됐어요!" : "🔴 방송이 시작됐어요",
-    url: isOfficial ? CONCERT_LIVE_URL : row.chzzkUrl,
-    color: isOfficial ? CONCERT_COLOR : memberColor(row.memberId, COLOR.live),
-    footer: { text: isOfficial ? "치지직 공식 채널 · 비공식 봇" : "치지직 생방송 · 비공식 봇" },
+    title: "🔴 방송이 시작됐어요",
+    url: row.chzzkUrl,
+    color: memberColor(row.memberId, COLOR.live),
+    footer: { text: "치지직 생방송 · 비공식 봇" },
   };
   const lines = [`**[${truncate(info.title || "방송 중", 200)}](${row.chzzkUrl})**`];
   const bits = [];
@@ -476,47 +464,6 @@ export function broadcastEmbed({ title, content, color = BROADCAST_COLOR, author
   return embed;
 }
 
-/** 2026-12-20 스텔라이브 크리스마스 콘서트 — 남은 시간·공식 채널·스텔 노트 바로가기. */
-export function concertEmbed({ now = Date.now(), live = null } = {}) {
-  const status = concertStatus(now, { live });
-  const lines = [
-    status.statusText,
-    "",
-    `🎄 **${CONCERT_TITLE}**`,
-    "스텔라이브 크리스마스 온라인 콘서트 · 온라인 무료 시청",
-    "",
-    `• 일시 · 2026년 12월 20일 (일) 19:00 KST`,
-    `• 시청 채널 · [스텔라이브 공식 치지직 채널](${CONCERT_CHANNEL_URL})`,
-    `• 스텔 노트 · [스텔 노트 열기](${SITE_URL})`,
-  ];
-  return {
-    title: `🎄 ${CONCERT_TITLE}`,
-    url: CONCERT_CHANNEL_URL,
-    description: lines.join("\n"),
-    color: CONCERT_COLOR,
-    footer: { text: "스텔노트 · 비공식 팬 도구" },
-    timestamp: new Date(Number(now)).toISOString(),
-  };
-}
-
-/** 콘서트 10분 전 1회성 안내 임베드 — 멘션 없이 조용히 링크만. */
-export function concertPrealertEmbed({ now = Date.now() } = {}) {
-  return {
-    title: "🎄 잠시 후 19:00 스텔라이브 크리스마스 콘서트가 시작돼요!",
-    url: CONCERT_CHANNEL_URL,
-    description: [
-      `**${CONCERT_TITLE}**`,
-      "10분 뒤 스텔라이브 공식 치지직 채널에서 콘서트가 시작돼요.",
-      "",
-      `▶ [스텔라이브 공식 치지직에서 보기](${CONCERT_CHANNEL_URL})`,
-      `▶ [스텔 노트 열기](${SITE_URL})`,
-    ].join("\n"),
-    color: CONCERT_COLOR,
-    footer: { text: "스텔노트 · 비공식 팬 도구" },
-    timestamp: new Date(Number(now)).toISOString(),
-  };
-}
-
 export function helpEmbed() {
   return {
     title: "스텔노트 알림",
@@ -529,7 +476,6 @@ export function helpEmbed() {
       "**/공지 해제 · /공지 목록** — 알림 끄기·정리",
       "**/봇 공지받기** — (서버 관리자) 봇 업데이트·운영 소식 받기",
       "**/상태** — 생방·방종·휴방·일정 공지를 한 번에",
-      "**/콘서트** — 🎄 크리스마스 콘서트 남은 시간과 바로가기",
       "**/대시보드** — 봇이 지금 잘 돌고 있는지 한눈에",
       "**/제보 · /제보확인** — 버그·건의·문의를 보내고 처리 상태 확인",
       "",

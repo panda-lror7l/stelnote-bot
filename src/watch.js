@@ -1,18 +1,11 @@
 // Cron 으로 도는 감시 — 새 카페 글과 새 생방송을 찾아 등록된 웹훅으로 보냅니다.
 // 무료 한도를 아끼려고, 구독이 없으면 스냅샷만 준비하고 곧바로 끝냅니다.
 
-import { getNotices, getOfficialLive, getStatus } from "./api.js";
+import { getNotices, getStatus } from "./api.js";
 import { mentionPayload } from "./broadcast.js";
 import { LOGO_URL, WEBHOOK_NAME } from "./config.js";
-import {
-  CONCERT_LIVE_URL,
-  CONCERT_MEMBER,
-  PREALERT_KV_KEY,
-  inConcertWindow,
-  inPrealertWindow,
-} from "./concert.js";
 import { API_BASE, editWebhookMessage, executeWebhook } from "./discord.js";
-import { concertPrealertEmbed, liveAlertEmbed, noticeAlertContent, noticeAlertEmbed } from "./embeds.js";
+import { liveAlertEmbed, noticeAlertContent, noticeAlertEmbed } from "./embeds.js";
 import { truncate } from "./format.js";
 import { noticeTimeLabel } from "./noticeTime.js";
 import {
@@ -78,77 +71,6 @@ export function findLiveStarts(members, previousLive) {
   return { starts, next };
 }
 
-/** 공식 채널 생방 상태를 기존 생방 알림 행 모양으로 바꿉니다. 방송 중이 아니면 null. */
-export function officialLiveRow(live, { now = Date.now() } = {}) {
-  if (!live || !live.live) return null;
-  return {
-    memberId: CONCERT_MEMBER.id,
-    memberName: CONCERT_MEMBER.name,
-    status: "LIVE",
-    chzzkUrl: CONCERT_LIVE_URL,
-    live: {
-      title: live.title || "스텔라이브 공식 채널",
-      category: live.category || "",
-      viewers: Number(live.viewers) || 0,
-      thumbnail: live.thumbnail || null,
-      openedAt: live.openedAt || new Date(Number(now)).toISOString(),
-    },
-  };
-}
-
-/** 콘서트 10분 전 안내를 받을 대표 채널 하나씩 — 서버당 1채널, 방송 시작 알림을 받는 구독만. */
-export function pickPrealertSubscriptions(subscriptions) {
-  const seen = new Set();
-  const out = [];
-  const sorted = (Array.isArray(subscriptions) ? subscriptions : [])
-    .filter((subscription) => subscription && subscription.webhookId && subscription.webhookToken)
-    .slice()
-    .sort((a, b) => `${a.guildId}:${a.channelId}`.localeCompare(`${b.guildId}:${b.channelId}`));
-  for (const subscription of sorted) {
-    if (!allowsLiveAlert(subscription)) continue;
-    const guildId = String(subscription.guildId || "");
-    if (!guildId || seen.has(guildId)) continue;
-    seen.add(guildId);
-    out.push(subscription);
-  }
-  return out;
-}
-
-/**
- * 2026-12-20 18:50~18:59 KST 에 딱 한 번, 구독 서버마다 대표 1채널로 콘서트 시작 10분 전 안내를 보냅니다.
- * 멘션은 붙이지 않고(조용한 임베드 + 링크), KV 기록으로 중복 발송을 막습니다.
- */
-export async function runConcertPrealert({ kv, subscriptions, deliver, fetchImpl = fetch, now = Date.now() } = {}) {
-  if (!kv || !inPrealertWindow(now)) return { sent: 0, skipped: "out-of-window" };
-  let already = null;
-  try {
-    already = await kv.get(PREALERT_KV_KEY);
-  } catch {
-    already = null;
-  }
-  if (already) return { sent: 0, skipped: "already-sent" };
-
-  const targets = pickPrealertSubscriptions(subscriptions);
-  if (!targets.length) return { sent: 0, skipped: "no-targets" };
-
-  const payload = alertPayload(concertPrealertEmbed({ now }));
-  let sent = 0;
-  for (const subscription of targets) {
-    try {
-      const response = await deliver({ subscription, payload, fetchImpl });
-      if (response && response.ok) sent += 1;
-    } catch {
-      // 한 채널이 실패해도 나머지 서버에는 보냅니다.
-    }
-  }
-  await writeSnapshot(kv, PREALERT_KV_KEY, {
-    at: new Date(Number(now)).toISOString(),
-    sent,
-    targets: targets.map((row) => String(row.guildId)),
-  });
-  return { sent, targets: targets.length };
-}
-
 /** 구독 조건(알림 종류·멤버·중요만)에 카페 글이 맞는지. */
 export function matchesSubscription(subscription, notice) {
   if (normalizeTypes(subscription.types) === "live") return false;
@@ -183,15 +105,6 @@ export async function ensureSnapshot(env, { fetchImpl = fetch, now = Date.now() 
   const live = {};
   for (const row of (status && status.members) || []) {
     if (row.status === "LIVE" && row.live && row.live.openedAt) live[row.memberId] = row.live.openedAt;
-  }
-  // 콘서트 당일이면 공식 채널도 이미 본 것으로 적어 둡니다(첫 스냅숏 뒤 중복 알림 방지).
-  if (status && inConcertWindow(now)) {
-    try {
-      const official = officialLiveRow(await getOfficialLive(env, { fetchImpl }), { now });
-      if (official && official.live.openedAt) live[official.memberId] = official.live.openedAt;
-    } catch {
-      // 공식 채널 상태를 못 봐도 나머지 스냅숏은 그대로 만듭니다.
-    }
   }
 
   await writeSnapshot(kv, KEY.notices, {
@@ -309,16 +222,6 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
   const noticeSnapshot = (await readSnapshot(kv, KEY.notices)) || {};
   const liveSnapshot = (await readSnapshot(kv, KEY.live)) || {};
 
-  // 콘서트 10분 전 안내 — 2026-12-20 18:50~18:59 KST 에만, KV 기록으로 딱 한 번.
-  let prealert = { sent: 0 };
-  if (inPrealertWindow(now)) {
-    try {
-      prealert = await runConcertPrealert({ kv, subscriptions, deliver, fetchImpl, now });
-    } catch {
-      prealert = { sent: 0 };
-    }
-  }
-
   let notices = null;
   try {
     notices = await getNotices(env, { limit: NOTICE_LIMIT }, { fetchImpl });
@@ -333,20 +236,10 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
     status = null;
   }
 
-  // 콘서트 당일에는 스텔라이브 공식 치지직 채널도 생방 시작 알림 대상에 넣습니다.
-  let officialRow = null;
-  if (status && inConcertWindow(now)) {
-    try {
-      officialRow = officialLiveRow(await getOfficialLive(env, { fetchImpl }), { now });
-    } catch {
-      officialRow = null;
-    }
-  }
-
   if (!notices && !status) return { skipped: "api-down" };
 
   const freshNotices = notices ? findNewNotices(notices.notices, noticeSnapshot.ids, { now }) : [];
-  const liveRows = [...(status ? status.members : []), ...(officialRow ? [officialRow] : [])];
+  const liveRows = status ? status.members : [];
   const { starts, next } = findLiveStarts(liveRows, liveSnapshot.live);
 
   if (!ready) {
@@ -360,7 +253,6 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
   }
 
   const result = { notices: 0, lives: 0, failed: 0, removed: 0, patched: 0 };
-  if (prealert.sent) result.prealert = prealert.sent;
   const dead = new Set();
   const ownerCache = new Map();
 

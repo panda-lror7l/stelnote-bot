@@ -50,9 +50,9 @@ async function run(args, env) {
   return runCommand({ interaction: args.interaction, env, fetchImpl: env.__fetch, now: NOW });
 }
 
-test("슬래시 커맨드 정의는 /공지 서브커맨드 5개·/상태·/콘서트·/대시보드·/봇·/제보·/제보확인·/도움말로 이루어진다", () => {
+test("슬래시 커맨드 정의는 /공지 서브커맨드 5개·/상태·/대시보드·/봇·/제보·/제보확인·/도움말로 이루어진다", () => {
   const names = COMMANDS.map((command) => command.name).sort();
-  assert.deepEqual(names, ["공지", "콘서트", "도움말", "상태", "대시보드", "봇", "제보", "제보확인"].sort());
+  assert.deepEqual(names, ["공지", "도움말", "상태", "대시보드", "봇", "제보", "제보확인"].sort());
   const noticeCommand = COMMANDS.find((command) => command.name === "공지");
   const subs = noticeCommand.options.filter((option) => option.type === 1).map((option) => option.name);
   assert.deepEqual(subs, ["설정", "보기", "해제", "목록", "테스트"]);

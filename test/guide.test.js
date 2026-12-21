@@ -41,11 +41,12 @@ test("GET /guide — 모바일 3단계 세팅 가이드 페이지를 200 으로 
   for (const label of ["채널", "멤버", "종류", "중요만", "멘션"]) {
     assert.ok(html.includes(`<code>${label}</code>`), `옵션 ${label}`);
   }
-  for (const cmd of ["/상태", "/공지 보기", "/콘서트", "/대시보드", "/제보", "/제보확인", "/도움말", "/공지 목록"]) {
+  for (const cmd of ["/상태", "/공지 보기", "/대시보드", "/제보", "/제보확인", "/도움말", "/공지 목록"]) {
     assert.ok(html.includes(`<code>${cmd}</code>`), `명령어 ${cmd}`);
   }
   // 공개 페이지에는 운영 사정을 적지 않는다
   assert.doesNotMatch(html, /한도|인증 없음|인증없음|무료 티어|KV/);
+  assert.doesNotMatch(html, /콘서트/);
 });
 
 test("봇 소개 페이지에 3단계 세팅 가이드 링크가 있다", async () => {

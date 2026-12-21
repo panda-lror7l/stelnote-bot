@@ -286,12 +286,11 @@ ${cmdBlock("/봇 공지받기 수신:받기")}
 <section class="more" aria-labelledby="more-title">
 <div class="sec-head">
 <div><span class="kicker mono">Commands</span><h2 id="more-title">자주 쓰는 명령어</h2></div>
-<span class="sec-count mono">8 COMMANDS</span>
+<span class="sec-count mono">7 COMMANDS</span>
 </div>
 <div class="cmd-grid">
 <div class="cell"><code>/상태</code><span>생방·휴방 한눈에</span></div>
 <div class="cell"><code>/공지 보기</code><span>최신 카페 공지</span></div>
-<div class="cell"><code>/콘서트</code><span>크리스마스 콘서트</span></div>
 <div class="cell"><code>/대시보드</code><span>봇 상태 확인</span></div>
 <div class="cell"><code>/제보</code><span>버그·건의 보내기</span></div>
 <div class="cell"><code>/제보확인</code><span>내 제보 처리 상태</span></div>

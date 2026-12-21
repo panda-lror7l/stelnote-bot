@@ -82,7 +82,6 @@ a{color:#8ab4f8}
 <li><code>/공지 보기</code> — 최신 공지 바로 확인</li>
 <li><code>/공지 해제</code> · <code>/공지 목록</code> — 알림 정리</li>
 <li><code>/상태</code> — 생방·방종·휴방·일정 공지</li>
-<li><code>/콘서트</code> — 🎄 스텔라이브 크리스마스 콘서트 남은 시간과 바로가기</li>
 <li><code>/대시보드</code> — 봇이 지금 잘 돌고 있는지 한눈에</li>
 <li><code>/제보</code> · <code>/제보확인</code> — 버그·건의·문의 보내고 처리 상태 확인</li>
 <li><code>/도움말</code> — 명령어와 3단계 세팅 가이드</li>
