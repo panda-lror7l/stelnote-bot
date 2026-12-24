@@ -61,7 +61,18 @@ import { MAINTENANCE_EXEMPT, MAINTENANCE_TIMEOUT_MS, maintenanceLockFor, mainten
 const TEXT_CHANNEL_TYPES = [0, 5];
 const CHANNEL_TYPE_NAME = { 0: "텍스트", 5: "공지", 2: "음성", 4: "카테고리", 13: "스테이지", 15: "포럼" };
 
+const MEMBER_ALL = "all";
 const memberChoices = (list) => list.map((member) => ({ name: member.name, value: member.id }));
+// `멤버` 선택지 맨 앞의 `전체` — 디스코드는 골랐던 선택지를 비워 두면 보내지 않아서, 비우는 대신 이걸 고릅니다.
+const noticeMemberChoices = () => [{ name: "전체 (모든 멤버)", value: MEMBER_ALL }, ...memberChoices(NOTICE_MEMBERS)];
+const statusMemberChoices = () => [{ name: "전체 (모두 보기)", value: MEMBER_ALL }, ...memberChoices(MEMBERS)];
+
+/** `멤버` 옵션 값 다듬기 — 전체(`all`·`전체`)와 빈 값은 "" 로, 나머지는 소문자로 돌려줍니다. */
+export function normalizeMemberFilter(value) {
+  const text = String(value == null ? "" : value).trim().toLowerCase();
+  if (text === MEMBER_ALL || text === "전체") return "";
+  return text;
+}
 
 /**
  * 상호작용 resolved 에 실려 온 역할 이름 — 없으면 "".
@@ -98,9 +109,9 @@ export const COMMANDS = [
       {
         type: 3,
         name: "멤버",
-        description: "한 멤버만 자세히 보기",
+        description: "전체 또는 한 멤버만 자세히 보기",
         required: false,
-        choices: memberChoices(MEMBERS),
+        choices: statusMemberChoices(),
       },
     ],
   },
@@ -131,9 +142,9 @@ export const COMMANDS = [
           {
             type: 3,
             name: "멤버",
-            description: "이 멤버 글만 받기 (비우면 전체)",
+            description: "이 멤버 글만 받기 (비우면 기존 설정 유지 · 처음엔 전체)",
             required: false,
-            choices: memberChoices(NOTICE_MEMBERS),
+            choices: noticeMemberChoices(),
           },
           {
             type: 5,
@@ -180,7 +191,7 @@ export const COMMANDS = [
             name: "멤버",
             description: "이 멤버 글만 보기 (비우면 전체)",
             required: false,
-            choices: memberChoices(NOTICE_MEMBERS),
+            choices: noticeMemberChoices(),
           },
           {
             type: 5,
@@ -330,7 +341,7 @@ function dashboardCommand({ env, fetchImpl, now }) {
 }
 
 function statusCommand({ env, fetchImpl, now, options }) {
-  const memberId = options["멤버"] ? String(options["멤버"]) : "";
+  const memberId = normalizeMemberFilter(options["멤버"]);
   return {
     response: deferred(),
     work: async () => {
@@ -461,7 +472,10 @@ function testNotice({ kv, guildId, fetchImpl, now }) {
 
 function setupNotice({ env, kv, interaction, fetchImpl, now, guildId, options, resolved }) {
   const channelId = options["채널"] ? String(options["채널"]) : "";
-  const memberId = options["멤버"] ? String(options["멤버"]) : null;
+  const memberRaw = options["멤버"] === undefined || options["멤버"] === null ? "" : String(options["멤버"]).trim();
+  const memberPick = normalizeMemberFilter(memberRaw);
+  // `전체`를 직접 골랐으면 전체, 비웠으면 기존 설정 유지, 고른 멤버가 있으면 그 멤버만 받습니다.
+  const memberAll = Boolean(memberRaw) && !memberPick;
   const importantOnly = Boolean(options["중요만"]);
   const typeOption = options["종류"] === undefined ? null : String(options["종류"]);
   const mentionOption = options["멘션"] === undefined || options["멘션"] === null ? "" : String(options["멘션"]);
@@ -474,7 +488,7 @@ function setupNotice({ env, kv, interaction, fetchImpl, now, guildId, options, r
   if (!channelId) {
     return { response: reply({ content: "알림을 받을 채널을 골라 주세요.", ephemeral: true }) };
   }
-  if (memberId && !findMember(memberId)) {
+  if (memberPick && !findMember(memberPick)) {
     return { response: reply({ content: "모르는 멤버예요.", ephemeral: true }) };
   }
   if (typeOption !== null && !ALERT_TYPES.includes(typeOption)) {
@@ -556,6 +570,8 @@ function setupNotice({ env, kv, interaction, fetchImpl, now, guildId, options, r
           return { embeds: [errorEmbed("웹훅 주소를 받지 못했어요. 잠시 뒤 다시 시도해 주세요.")] };
         }
 
+        // 멤버: 고르면 그 멤버만, `전체`를 고르면 전체, 비우면 기존 설정을 유지하고 처음이면 전체로 저장합니다.
+        const memberId = memberPick || (memberAll ? null : previous ? previous.memberId || null : null);
         // 종류를 비우면 기존 설정을 그대로 두고, 처음 설정이면 전체(all)로 저장합니다.
         const types = typeOption !== null ? typeOption : previous ? normalizeTypes(previous.types) : "all";
         // 무음도 비우면 기존 설정을 그대로 두고, 처음 설정이면 끄기(off)로 저장합니다.
@@ -913,7 +929,7 @@ function disableBroadcastChannel({ env, kv, interaction, fetchImpl, now, guildId
 }
 
 function viewNotices({ env, kv, fetchImpl, now, guildId, interaction, options }) {
-  const memberId = options["멤버"] ? String(options["멤버"]) : "";
+  const memberId = normalizeMemberFilter(options["멤버"]);
   const importantOnly = Boolean(options["중요만"]);
   const label = memberId ? memberName(memberId) : importantOnly ? "중요만" : "";
   const channelId = interaction && interaction.channel_id ? String(interaction.channel_id) : "";

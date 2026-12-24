@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { COMMANDS, runCommand } from "../src/commands.js";
+import { COMMANDS, normalizeMemberFilter, runCommand } from "../src/commands.js";
+import { NOTICE_MEMBERS } from "../src/config.js";
 import { jsonResponse, makeFetch, makeKV, notice, statusPayload, NOW } from "./helpers.js";
 
 function interactionOf({ name, sub, options = [], guildId = "900", resolved = {}, channelId = "" }) {
@@ -998,4 +999,124 @@ test("/공지 테스트 는 무음이 켜진 채널로 보낼 때만 flags 4096 
   assert.equal(bodyOf("wh1").flags, 4096);
   assert.equal(bodyOf("wh2").flags, 4096);
   assert.equal(bodyOf("wh3").flags, undefined);
+});
+
+// ---------- 멤버 선택지 '전체' ----------
+
+test("슬래시 커맨드 정의 — 멤버 선택지 맨 앞에 전체가 있어 비워 두지 않아도 고를 수 있다", () => {
+  const status = COMMANDS.find((command) => command.name === "상태");
+  const statusMember = status.options.find((option) => option.name === "멤버");
+  assert.deepEqual(statusMember.choices[0], { name: "전체 (모두 보기)", value: "all" });
+  assert.equal(statusMember.choices.length, 16);
+
+  const notice = COMMANDS.find((command) => command.name === "공지");
+  for (const subName of ["설정", "보기"]) {
+    const sub = notice.options.find((option) => option.type === 1 && option.name === subName);
+    const member = sub.options.find((option) => option.name === "멤버");
+    assert.equal(member.type, 3);
+    assert.equal(member.required, false);
+    assert.deepEqual(member.choices[0], { name: "전체 (모든 멤버)", value: "all" });
+    assert.equal(member.choices.length, NOTICE_MEMBERS.length + 1);
+    assert.deepEqual(member.choices.slice(1).map((choice) => choice.value), NOTICE_MEMBERS.map((item) => item.id));
+  }
+});
+
+test("normalizeMemberFilter 는 전체·빈 값을 빈 문자열로, 멤버 id 는 소문자로 다듬는다", () => {
+  assert.equal(normalizeMemberFilter("all"), "");
+  assert.equal(normalizeMemberFilter("전체"), "");
+  assert.equal(normalizeMemberFilter("  ALL "), "");
+  assert.equal(normalizeMemberFilter(""), "");
+  assert.equal(normalizeMemberFilter(undefined), "");
+  assert.equal(normalizeMemberFilter("Tabi"), "tabi");
+});
+
+test("/공지 설정 은 멤버를 처음에 비우면 전체(14명)로 저장한다", async () => {
+  const kv = makeKV();
+  const env = envWith(kv);
+  const result = await run({ interaction: setupInteraction([{ name: "채널", type: 7, value: "111" }]) }, env);
+  const payload = await result.work();
+  assert.match(payload.embeds[0].description, /전체 14명/);
+  assert.equal((await kv.get("sub:900:111", "json")).memberId, null);
+});
+
+test("/공지 설정 은 멤버를 비우면 기존 멤버 설정을 지키고, 멤버:전체 로 바꾸면 전체가 된다", async () => {
+  const kv = makeKV();
+  const env = envWith(kv);
+  await (
+    await run(
+      { interaction: setupInteraction([{ name: "채널", type: 7, value: "111" }, { name: "멤버", type: 3, value: "tabi" }]) },
+      env
+    )
+  ).work();
+  assert.equal((await kv.get("sub:900:111", "json")).memberId, "tabi");
+
+  // 무음만 바꾸려고 멤버를 비운 채로 다시 설정해도 타비 설정은 그대로다.
+  const kept = await (
+    await run(
+      { interaction: setupInteraction([{ name: "채널", type: 7, value: "111" }, { name: "무음", type: 3, value: "cafe" }]) },
+      env
+    )
+  ).work();
+  assert.match(kept.embeds[0].description, /아라하시 타비/);
+  assert.equal((await kv.get("sub:900:111", "json")).memberId, "tabi");
+  assert.equal((await kv.get("sub:900:111", "json")).silent, "cafe");
+
+  // 멤버:전체 를 고르면 전체로 돌아간다.
+  const all = await (
+    await run({ interaction: setupInteraction([{ name: "채널", type: 7, value: "111" }, { name: "멤버", type: 3, value: "all" }]) }, env)
+  ).work();
+  assert.match(all.embeds[0].description, /전체 14명/);
+  assert.equal((await kv.get("sub:900:111", "json")).memberId, null);
+});
+
+test("/공지 설정 은 멤버가 빈 문자열이어도 기존 설정을 지키고, 모르는 멤버는 거절한다", async () => {
+  const kv = makeKV({
+    "sub:900:111": JSON.stringify({
+      guildId: "900",
+      channelId: "111",
+      webhookId: "wh1",
+      webhookToken: "wh-token",
+      memberId: "lize",
+      importantOnly: false,
+      types: "all",
+    }),
+  });
+  const env = envWith(kv);
+  const empty = await run(
+    { interaction: setupInteraction([{ name: "채널", type: 7, value: "111" }, { name: "멤버", type: 3, value: "" }]) },
+    env
+  );
+  await empty.work();
+  assert.equal((await kv.get("sub:900:111", "json")).memberId, "lize");
+
+  const bad = await run(
+    { interaction: setupInteraction([{ name: "채널", type: 7, value: "111" }, { name: "멤버", type: 3, value: "nobody" }]) },
+    env
+  );
+  assert.equal(bad.response.type, 4);
+  assert.match(bad.response.data.content, /모르는 멤버/);
+});
+
+test("/상태 멤버:전체 는 전체 상태 카드를 보여 준다", async () => {
+  const kv = makeKV();
+  const env = envWith(kv);
+  const result = await run(
+    { interaction: interactionOf({ name: "상태", options: [{ name: "멤버", type: 3, value: "all" }] }) },
+    env
+  );
+  const payload = await result.work();
+  assert.match(payload.embeds[0].title, /방송 상태/);
+  assert.match(payload.embeds[0].description, /생방송 중/);
+});
+
+test("/공지 보기 멤버:전체 는 멤버 필터 없이 최신 공지를 보여 준다", async () => {
+  const kv = makeKV();
+  const env = envWith(kv);
+  const result = await run(
+    { interaction: interactionOf({ name: "공지", sub: "보기", options: [{ name: "멤버", type: 3, value: "all" }] }) },
+    env
+  );
+  const payload = await result.work();
+  assert.match(payload.embeds[0].title, /카페 공지/);
+  assert.equal(/member=/.test(env.__fetch.calls[0].url), false);
 });

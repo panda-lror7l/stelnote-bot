@@ -263,7 +263,7 @@ export function guidePage() {
 ${cmdBlock("/공지 설정 채널:#스텔공지 종류:전체")}
 <dl class="opts">
 <div class="opt"><dt><code>채널</code><span class="tag req">필수</span></dt><dd>알림을 받을 텍스트·공지 채널. 봇이 이 채널에 전용 웹훅을 스스로 만들어요.</dd></div>
-<div class="opt"><dt><code>멤버</code><span class="tag">선택</span></dt><dd>특정 멤버 글만 받고 싶을 때. 비우면 14명 전체.</dd></div>
+<div class="opt"><dt><code>멤버</code><span class="tag">선택</span></dt><dd>특정 멤버 글만 받고 싶을 때. <code>전체 (모든 멤버)</code> 를 고르면 14명 전체, 멤버를 고르면 그 멤버 글만 받아요. 처음 설정할 때 비우면 전체이고, 다시 설정할 때 비우면 기존 멤버 설정을 유지해요.</dd></div>
 <div class="opt"><dt><code>종류</code><span class="tag">선택</span></dt><dd>전체 (방송 시작 + 카페 공지) · 카페 공지만 · 방송 시작만</dd></div>
 <div class="opt"><dt><code>중요만</code><span class="tag">선택</span></dt><dd>휴방·시간변경처럼 제목에 표시가 붙은 글만</dd></div>
 <div class="opt"><dt><code>멘션</code><span class="tag">선택</span></dt><dd>알림과 함께 ping 할 대상 (@everyone · @here · 서버장 · 원하는 역할)</dd></div>
