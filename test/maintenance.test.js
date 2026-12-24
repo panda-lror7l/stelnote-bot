@@ -1,19 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runCommand } from "../src/commands.js";
+import worker from "../src/index.js";
 import {
   DEFAULT_MAINTENANCE_MESSAGE,
   MAINTENANCE_ALL,
   MAINTENANCE_BOT_ID,
   MAINTENANCE_COLOR,
   MAINTENANCE_EXEMPT,
+  PUBLIC_MAINTENANCE_PATH,
   canonicalMaintenanceKey,
   fetchMaintenanceState,
   findMaintenanceLock,
+  handlePublicMaintenanceRequest,
+  loadPublicMaintenanceSummary,
   maintenanceKey,
   maintenanceLockFor,
   maintenanceNoticeEmbed,
   normalizeMaintenanceState,
+  summarizePublicMaintenance,
 } from "../src/maintenance.js";
 import { jsonResponse, maintenanceResponse, makeFetch, makeKV, NOW } from "./helpers.js";
 
@@ -279,4 +284,156 @@ test("maintenanceLockFor — 서비스 바인딩으로 읽은 잠금도 같은 �
   assert.equal(lock.feature, "하이라이트");
   assert.equal(lock.message, "하이라이트 점검 중");
   assert.equal(await maintenanceLockFor(env, { name: "상태" }), null);
+});
+
+test("summarizePublicMaintenance — 공개 범위(all·stelnote·clip)만 남기고 panda 전용 잠금은 버린다", () => {
+  const raw = {
+    ok: true,
+    all: false,
+    locked: {},
+    bots: {
+      all: { 제보: { message: "전체 봇 제보 점검", since: 100 } },
+      panda: { 개인기능: { message: "개인 봇 전용 점검", since: 200 }, 상태: { message: "판다 상태 점검", since: 200 } },
+      stelnote: { "봇 공지받기": { message: "스텔노트만 공지 점검", since: 300 } },
+      clip: { 하이라이트: { message: "클립 하이라이트 점검", since: 400 } },
+    },
+    updatedAt: 400,
+  };
+  const s = summarizePublicMaintenance(raw);
+  assert.equal(s.active, true);
+  assert.equal(s.source, "ok");
+  assert.equal(s.message, "전체 봇 제보 점검");
+  assert.deepEqual(Object.keys(s.bots), ["all", "stelnote", "clip"]);
+  assert.deepEqual(s.bots.all, { 제보: { message: "전체 봇 제보 점검", since: 100 } });
+  assert.deepEqual(s.bots.stelnote, { "봇 공지받기": { message: "스텔노트만 공지 점검", since: 300 } });
+  assert.deepEqual(s.bots.clip, { 하이라이트: { message: "클립 하이라이트 점검", since: 400 } });
+  assert.equal(s.updatedAt, 400);
+  const text = JSON.stringify(s);
+  assert.equal(text.includes("panda"), false);
+  assert.equal(text.includes("개인기능"), false);
+  assert.equal(text.includes("판다"), false);
+
+  // panda 전용 잠금만 있으면 점검 아님
+  const onlyPanda = summarizePublicMaintenance({
+    ok: true,
+    all: false,
+    locked: {},
+    bots: { all: {}, panda: { 개인기능: { message: "개인 점검", since: 1 } }, stelnote: {}, clip: {} },
+    updatedAt: 1,
+  });
+  assert.deepEqual(onlyPanda, { active: false, source: "ok" });
+});
+
+test("summarizePublicMaintenance — 잠금이 없거나 예전 모양(locked)·all:true 도 읽고, 망가진 응답은 null", () => {
+  assert.deepEqual(
+    summarizePublicMaintenance({ ok: true, all: false, locked: {}, bots: { all: {}, panda: {}, stelnote: {}, clip: {} }, updatedAt: 0 }),
+    { active: false, source: "ok" }
+  );
+  const legacy = summarizePublicMaintenance({ ok: true, locked: { 전체: { message: "전체 점검", since: 50 } } });
+  assert.equal(legacy.active, true);
+  assert.deepEqual(legacy.bots.all["전체"], { message: "전체 점검", since: 50 });
+
+  const prefixed = summarizePublicMaintenance({
+    locked: {
+      "stelnote:공지": { message: "스텔 공지 점검", since: 7 },
+      "panda:상태": { message: "판다", since: 8 },
+      상태: { message: "공통", since: 9 },
+    },
+  });
+  assert.equal(prefixed.bots.stelnote["공지"].message, "스텔 공지 점검");
+  assert.equal(prefixed.bots.all["상태"].message, "공통");
+  assert.equal(JSON.stringify(prefixed).includes("판다"), false);
+
+  const allTrue = summarizePublicMaintenance({ ok: true, all: true, locked: {}, features: [], updatedAt: 5000 });
+  assert.equal(allTrue.active, true);
+  assert.equal(allTrue.bots.all["전체"].message, DEFAULT_MAINTENANCE_MESSAGE);
+
+  assert.equal(summarizePublicMaintenance(null), null);
+  assert.equal(summarizePublicMaintenance("{broken"), null);
+  assert.equal(summarizePublicMaintenance({ ok: false }), null);
+  assert.equal(summarizePublicMaintenance([]), null);
+});
+
+test("loadPublicMaintenanceSummary — 서비스 바인딩 우선, 실패하면 fail-open(unavailable)", async () => {
+  const seen = [];
+  const binding = {
+    async fetch(url) {
+      seen.push(String(url));
+      return jsonResponse({
+        ok: true,
+        bots: {
+          all: {},
+          panda: { 개인기능: { message: "비밀", since: 1 } },
+          stelnote: { 상태: { message: "상태 점검", since: 2 } },
+          clip: {},
+        },
+        updatedAt: 2,
+      });
+    },
+  };
+  const s = await loadPublicMaintenanceSummary({ TABI_MY_BOT: binding, MAINTENANCE_URL: "https://should-not-be-used.test/api/maintenance" });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0], "https://tabi-my-bot/api/maintenance");
+  assert.equal(s.active, true);
+  assert.equal(s.bots.stelnote["상태"].message, "상태 점검");
+  assert.equal(JSON.stringify(s).includes("개인기능"), false);
+
+  const fetchImpl = makeFetch({ "custom.test/api/maintenance": maintenanceResponse({ 하이라이트: "클립 점검 중" }) });
+  const s2 = await loadPublicMaintenanceSummary({ MAINTENANCE_URL: "https://custom.test/api/maintenance" }, { fetchImpl });
+  assert.equal(fetchImpl.maintenanceCalls.length, 1);
+  assert.equal(s2.bots.all["하이라이트"].message, "클립 점검 중");
+
+  const down = { active: false, source: "unavailable" };
+  assert.deepEqual(await loadPublicMaintenanceSummary({}, { fetchImpl: makeFetch({ "/api/maintenance": jsonResponse({ error: "boom" }, 500) }) }), down);
+  assert.deepEqual(await loadPublicMaintenanceSummary({}, { fetchImpl: async () => { throw new Error("network down"); } }), down);
+  const hanging = async (url, init) =>
+    new Promise((_, reject) => {
+      init.signal.addEventListener("abort", () => reject(init.signal.reason || new Error("aborted")));
+    });
+  assert.deepEqual(await loadPublicMaintenanceSummary({}, { fetchImpl: hanging, timeoutMs: 15 }), down);
+});
+
+test("GET /api/maintenance — 공개 점검 요약(공개 범위만) 200 · POST 405", async () => {
+  const env = {
+    TABI_MY_BOT: {
+      fetch: async () =>
+        jsonResponse({
+          ok: true,
+          bots: {
+            all: {},
+            panda: { 개인기능: { message: "개인 점검", since: 1 } },
+            stelnote: { "봇 공지받기": { message: "스텔노트 점검", since: 2 } },
+            clip: {},
+          },
+          updatedAt: 2,
+        }),
+    },
+  };
+  const response = await worker.fetch(new Request(`https://bot.test${PUBLIC_MAINTENANCE_PATH}`), env, { waitUntil() {} });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(response.headers.get("access-control-allow-origin"), "*");
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.maintenance.active, true);
+  assert.equal(body.maintenance.message, "스텔노트 점검");
+  assert.equal(body.maintenance.bots.stelnote["봇 공지받기"].message, "스텔노트 점검");
+  assert.equal(JSON.stringify(body).includes("개인기능"), false);
+
+  const post = await handlePublicMaintenanceRequest({ request: new Request(`https://bot.test${PUBLIC_MAINTENANCE_PATH}`, { method: "POST" }), env });
+  assert.equal(post.status, 405);
+
+  const head = await handlePublicMaintenanceRequest({ request: new Request(`https://bot.test${PUBLIC_MAINTENANCE_PATH}`, { method: "HEAD" }), env });
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), "");
+
+  const down = await handlePublicMaintenanceRequest({
+    request: new Request(`https://bot.test${PUBLIC_MAINTENANCE_PATH}`),
+    env: {},
+    fetchImpl: async () => {
+      throw new Error("down");
+    },
+  });
+  assert.equal(down.status, 200);
+  assert.deepEqual(await down.json(), { ok: true, maintenance: { active: false, source: "unavailable" } });
 });

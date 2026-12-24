@@ -38,6 +38,7 @@ import {
 } from "./report.js";
 import { REPORT_STATUS_BUTTON_PREFIX, REPORT_STATUS_SELECT_PREFIX } from "./reportStatus.js";
 import { guidePage } from "./guide.js";
+import { PUBLIC_MAINTENANCE_PATH, handlePublicMaintenanceRequest } from "./maintenance.js";
 import {
   REPLY_BUTTON_PREFIX,
   REPLY_MODAL_PREFIX,
@@ -211,6 +212,8 @@ export default {
       if (path === "/" || path === "/index.html") return landingPage();
       if (path === "/guide") return guidePage();
       if (path === "/health") return json({ ok: true, name: APP_NAME_EN, api: API_BASE });
+      // 공개 점검 요약 — 개인 봇 `/점검모드` 의 공개 범위(all·stelnote·clip) 잠금만 추려 줍니다(상태 페이지·stelnote-api 용).
+      if (path === PUBLIC_MAINTENANCE_PATH) return handlePublicMaintenanceRequest({ request, env });
       // 개인 봇(tabi-my-bot) `/서버현황` 2페이지가 읽는 서버 변동 기록 — BROADCAST_SECRET 으로 잠급니다.
       if (path === EVENTS_PATH) return handleEventsRequest({ request, env });
       if (path === "/commands") return json({ ok: true, ...commandHelp() });

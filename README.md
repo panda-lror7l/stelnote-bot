@@ -105,6 +105,7 @@
 치지직 생방송 ┘                        ├ 슬래시 커맨드 (Ed25519 서명 검증)
                                       ├ POST /api/broadcast (개인 봇의 /모든서버공지)
                                       ├ GET  /api/events    (개인 봇 /서버현황 2페이지용 변동 기록, 같은 시크릿)
+                                      ├ GET  /api/maintenance (공개 점검 요약 — 상태 페이지·stelnote-api 용)
                                       └ KV: 알림 구독 목록 + 서버별 공지 전용 채널 + 최근 확인 스냅샷 + 변동 기록(events:server)
 ```
 
@@ -126,6 +127,19 @@ x-broadcast-secret: <BROADCAST_SECRET 과 같은 값>
 - `BROADCAST_SECRET` 시크릿이 없으면 503, 헤더(`x-broadcast-secret` 또는 `Authorization: Bearer`)가 틀리면 401 입니다.
 - 서버 이름은 HTTP 상호작용 본문에 없어서 봇 토큰으로 `GET /guilds/{id}` 를 한 번 불러 찾고 KV `guild:name:{id}` 에 하루 동안 캐시합니다(실패하면 캐시 이름 또는 빈 문자열).
 - 기록에는 웹훅 주소·토큰을 넣지 않습니다.
+
+## 🛠️ 공개 점검 요약 (`GET /api/maintenance`)
+
+개인 봇의 `/점검모드` 잠금 중 **공개 서비스 범위(`all`·`stelnote`·`clip`)만** 추려 돌려줍니다. 인증 없음 · 캐시 금지(`no-store`) · CORS `*`. 개인 봇 전용 범위의 잠금은 기능 이름조차 넣지 않습니다.
+
+```
+GET /api/maintenance
+-> { "ok": true, "maintenance": { "active": false, "source": "ok" } }
+-> { "ok": true, "maintenance": { "active": true, "source": "ok", "message": "공지 기능을 점검 중이에요", "bots": { "all": {}, "stelnote": { "공지": { "message": "…", "since": 1735000000000 } }, "clip": {} }, "updatedAt": 1735000000000 } }
+```
+
+- 점검 상태를 읽지 못하면 200 그대로 `{ "active": false, "source": "unavailable" }` — 점검 중으로 잘못 표시하지 않습니다.
+- yongji.is-a.dev/status/ 의 점검 배너와 `stelnote-api` 의 `/api` 색인이 이 응답을 읽습니다.
 
 ## 📢 모든 서버 공지 (`POST /api/broadcast`)
 
@@ -172,7 +186,7 @@ x-broadcast-secret: <BROADCAST_SECRET 과 같은 값>
 
 ```bash
 npm install
-npm test                # node:test, 269개
+npm test                # node:test, 273개
 
 npx wrangler kv namespace create STELNOTE_KV   # 나온 id 를 wrangler.toml 에
 npx wrangler secret put DISCORD_PUBLIC_KEY

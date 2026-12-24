@@ -191,6 +191,134 @@ export async function fetchMaintenanceState(env, { fetchImpl = fetch, timeoutMs 
   }
 }
 
+// ── 공개 점검 요약 (상태 페이지 · 공개 API 용) ─────────────────────────────
+// 공개 서비스 범위(all·stelnote·clip)의 잠금만 추려 돌려줍니다.
+// 개인 봇(panda) 전용 잠금은 기능 이름조차 공개 요약에 넣지 않습니다.
+export const PUBLIC_MAINTENANCE_PATH = "/api/maintenance";
+export const PUBLIC_MAINTENANCE_SCOPES = ["all", "stelnote", "clip"];
+export const PUBLIC_MAINTENANCE_MAX = 20;
+const PUBLIC_MAINTENANCE_BOT_IDS = ["panda", "all", "stelnote", "clip"];
+
+export function unavailablePublicMaintenance() {
+  return { active: false, source: "unavailable" };
+}
+
+/**
+ * 개인 봇 `GET /api/maintenance` 응답 -> 공개 점검 요약.
+ *   정상: { active: false, source: "ok" }
+ *   점검: { active: true, source: "ok", message, bots: { all, stelnote, clip }, updatedAt }
+ * 모양이 망가졌으면 null(부르는 쪽에서 unavailable 로 처리).
+ * panda(개인 봇) 전용 잠금과 모르는 범위는 버립니다.
+ */
+export function summarizePublicMaintenance(raw) {
+  let value = raw;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      value = null;
+    }
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  if (value.ok === false) return null;
+
+  const buckets = { all: {}, stelnote: {}, clip: {} };
+  const addEntries = (map, mapScope = "all") => {
+    if (!map || typeof map !== "object" || Array.isArray(map)) return;
+    for (const [rawName, entry] of Object.entries(map)) {
+      const split = splitScopedName(rawName);
+      const item = entry && typeof entry === "object" ? entry : {};
+      const itemBot = typeof item.bot === "string" ? item.bot.trim().toLowerCase() : "";
+      let scope = split.scope;
+      if (scope === "all" && mapScope !== "all") scope = mapScope;
+      if (itemBot && PUBLIC_MAINTENANCE_BOT_IDS.includes(itemBot)) scope = itemBot;
+      // panda 등 공개 범위 밖은 조용히 버립니다.
+      if (!Object.prototype.hasOwnProperty.call(buckets, scope)) continue;
+      const key = canonicalMaintenanceKey(split.name);
+      if (!key || Object.keys(buckets[scope]).length >= PUBLIC_MAINTENANCE_MAX) continue;
+      const feature = String(split.name).replace(/^\/+/, "").trim() || key;
+      buckets[scope][key] = {
+        feature: key === maintenanceKey(MAINTENANCE_ALL) ? MAINTENANCE_ALL : feature,
+        message: cleanMessage(item.message),
+        since: Number(item.since) || 0,
+      };
+    }
+  };
+
+  const botsIn = value.bots && typeof value.bots === "object" && !Array.isArray(value.bots) ? value.bots : null;
+  if (botsIn) {
+    addEntries(botsIn.all, "all");
+    addEntries(botsIn.stelnote, "stelnote");
+    addEntries(botsIn.clip, "clip");
+  } else {
+    addEntries(value.locked, "all");
+  }
+  if (value.all === true && !buckets.all[maintenanceKey(MAINTENANCE_ALL)]) {
+    buckets.all[maintenanceKey(MAINTENANCE_ALL)] = {
+      feature: MAINTENANCE_ALL,
+      message: cleanMessage(value.message),
+      since: Number(value.updatedAt) || 0,
+    };
+  }
+
+  const bots = {};
+  let count = 0;
+  let message = "";
+  let updatedAt = 0;
+  for (const scope of PUBLIC_MAINTENANCE_SCOPES) {
+    bots[scope] = {};
+    for (const item of Object.values(buckets[scope])) {
+      bots[scope][item.feature] = { message: item.message, since: item.since };
+      count++;
+      if (!message) message = item.message;
+      if (item.since > updatedAt) updatedAt = item.since;
+    }
+  }
+  if (!count) return { active: false, source: "ok" };
+  return {
+    active: true,
+    source: "ok",
+    message: message || DEFAULT_MAINTENANCE_MESSAGE,
+    bots,
+    updatedAt,
+  };
+}
+
+/** 공개 점검 요약을 개인 봇에서 읽어 옵니다. 실패하면 점검 아님·source unavailable(fail-open). */
+export async function loadPublicMaintenanceSummary(env, { fetchImpl = fetch, timeoutMs = MAINTENANCE_TIMEOUT_MS } = {}) {
+  const binding = env && env.TABI_MY_BOT && typeof env.TABI_MY_BOT.fetch === "function" ? env.TABI_MY_BOT : null;
+  const url = binding ? MAINTENANCE_URL : String((env && env.MAINTENANCE_URL) || DEFAULT_MAINTENANCE_URL);
+  const timeout = timeoutSignal(timeoutMs);
+  try {
+    const init = { headers: { accept: "application/json" }, signal: timeout.signal };
+    const response = binding ? await binding.fetch(url, init) : await fetchImpl(url, init);
+    if (!response || !response.ok) return unavailablePublicMaintenance();
+    return summarizePublicMaintenance(await response.json()) || unavailablePublicMaintenance();
+  } catch {
+    return unavailablePublicMaintenance();
+  } finally {
+    timeout.clear();
+  }
+}
+
+/** GET /api/maintenance — 상태 페이지·stelnote-api 가 읽는 공개 점검 요약. 인증 없음 · 캐시 금지. */
+export async function handlePublicMaintenanceRequest({ request, env, fetchImpl = fetch, timeoutMs } = {}) {
+  const headers = {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    "access-control-allow-origin": "*",
+  };
+  const method = request && request.method ? request.method : "GET";
+  if (method !== "GET" && method !== "HEAD") {
+    return new Response(JSON.stringify({ ok: false, error: "method_not_allowed" }), {
+      status: 405,
+      headers: { ...headers, allow: "GET, HEAD" },
+    });
+  }
+  const maintenance = await loadPublicMaintenanceSummary(env, { fetchImpl, timeoutMs });
+  return new Response(method === "HEAD" ? null : JSON.stringify({ ok: true, maintenance }), { status: 200, headers });
+}
+
 /** 이 커맨드가 잠겼는지 확인 — 조회 실패는 잠금 없음으로 봅니다(fail-open). */
 export async function maintenanceLockFor(env, query, deps = {}) {
   const state = await fetchMaintenanceState(env, deps);
