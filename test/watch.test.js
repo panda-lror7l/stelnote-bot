@@ -6,6 +6,7 @@ import {
   findNewNotices,
   matchesSubscription,
   runWatch,
+  withSilent,
 } from "../src/watch.js";
 import { jsonResponse, makeFetch, makeKV, notice, statusPayload, withCounters, NOW } from "./helpers.js";
 
@@ -659,4 +660,156 @@ test("알림 웹훅 payload 에 봇 이름과 최신 로고(avatar_url)가 함�
   assert.match(livePayload.avatar_url, /\/assets\/logo-512\.png$/);
   assert.match(livePayload.embeds[0].author.name, /^🧭 아라하시 타비$/);
   assert.equal(livePayload.content, undefined, "생방송 알림은 배너 요약 없이 기존 그대로");
+});
+
+// ---------- 무음 설정 ----------
+
+function silentRunEnv(kv) {
+  return envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: 1002, memberId: "tabi", preview: "본문" }), notice({ id: 1001 })] }),
+    "/api/status": () =>
+      jsonResponse(statusPayload({ live: [{ memberId: "tabi", title: "저녁 토크", openedAt: "2026-12-13T12:58:00.000Z" }] })),
+  });
+}
+
+function silentRunKv(subscription) {
+  return makeKV({
+    "sub:900:111": JSON.stringify(subscription),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["1001"] }),
+    "snap:live": JSON.stringify({ live: {} }),
+  });
+}
+
+function collectDeliver() {
+  const sent = [];
+  const deliver = async ({ subscription, payload }) => {
+    sent.push({ channelId: subscription.channelId, silent: subscription.silent, payload });
+    return { ok: true, status: 204 };
+  };
+  deliver.sent = sent;
+  return deliver;
+}
+
+const cafePayloadOf = (sent) => sent.find((row) => row.payload.embeds[0].footer.text === "스텔노트 · 비공식").payload;
+const livePayloadOf = (sent) => sent.find((row) => row.payload.embeds[0].title === "🔴 방송이 시작됐어요").payload;
+
+for (const [silent, cafeFlags, liveFlags] of [
+  [undefined, undefined, undefined],
+  ["off", undefined, undefined],
+  ["cafe", 4096, undefined],
+  ["all", 4096, 4096],
+]) {
+  test(`무음 설정 ${silent === undefined ? "없음(예전 구독)" : silent} — 카페 공지·생방 알림 flags 는 카페 ${cafeFlags || "없음"} / 생방 ${liveFlags || "없음"}`, async () => {
+    const kv = silentRunKv(sub(silent === undefined ? {} : { silent }));
+    const env = silentRunEnv(kv);
+    const deliver = collectDeliver();
+    const result = await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+
+    assert.equal(result.notices, 1);
+    assert.equal(result.lives, 1);
+    assert.equal(deliver.sent.length, 2);
+    const cafe = cafePayloadOf(deliver.sent);
+    const live = livePayloadOf(deliver.sent);
+    assert.equal(cafe.flags, cafeFlags, "카페 공지 알림 flags");
+    assert.equal(live.flags, liveFlags, "생방 시작 알림 flags");
+    // 무음이어도 내용·이름·로고는 그대로
+    assert.equal(cafe.username, "스텔노트 알림");
+    assert.match(cafe.avatar_url, /\/assets\/logo-512\.png$/);
+    assert.match(cafe.content, /아라하시 타비/);
+    assert.equal(cafe.embeds[0].title, "공지");
+    assert.equal(live.username, "스텔노트 알림");
+    assert.equal(live.embeds[0].title, "🔴 방송이 시작됐어요");
+  });
+}
+
+test("무음:all 이어도 멘션 설정은 그대로 두고 flags 4096 만 더한다", async () => {
+  const kv = silentRunKv(sub({ silent: "all", mentionType: "everyone" }));
+  const env = silentRunEnv(kv);
+  const deliver = collectDeliver();
+  await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+
+  const cafe = cafePayloadOf(deliver.sent);
+  assert.equal(cafe.content, "@everyone 🧭 아라하시 타비 · 새 공지");
+  assert.deepEqual(cafe.allowed_mentions, { parse: ["everyone"] });
+  assert.equal(cafe.flags, 4096);
+  const live = livePayloadOf(deliver.sent);
+  assert.equal(live.content, "@everyone");
+  assert.deepEqual(live.allowed_mentions, { parse: ["everyone"] });
+  assert.equal(live.flags, 4096);
+});
+
+test("무음 구독의 실제 웹훅 POST 본문에도 flags 4096 이 실린다", async () => {
+  const kv = silentRunKv(sub({ silent: "cafe" }));
+  const env = envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: 1002, preview: "본문" }), notice({ id: 1001 })] }),
+    "/api/status": () =>
+      jsonResponse(statusPayload({ live: [{ memberId: "tabi", title: "저녁 토크", openedAt: "2026-12-13T12:58:00.000Z" }] })),
+    "/webhooks/wh1/tok1": () => jsonResponse({ id: "msg-1" }),
+  });
+  const result = await runWatch({ env, fetchImpl: env.__fetch, now: NOW });
+  assert.equal(result.notices, 1);
+  assert.equal(result.lives, 1);
+
+  const posts = env.__fetch.calls.filter((call) => call.url.includes("/webhooks/wh1/tok1") && call.init.method === "POST");
+  assert.equal(posts.length, 2);
+  const bodies = posts.map((call) => JSON.parse(call.init.body));
+  const cafe = bodies.find((body) => body.embeds[0].footer.text === "스텔노트 · 비공식");
+  const live = bodies.find((body) => body.embeds[0].title === "🔴 방송이 시작됐어요");
+  assert.equal(cafe.flags, 4096);
+  assert.equal(live.flags, undefined);
+});
+
+test("무음:전체여도 늦은 일정 PATCH payload 에는 flags 를 넣지 않는다", async () => {
+  const pending = () =>
+    notice({ id: 7200, memberId: "lize", memberName: "아카네 리제", title: "오늘 방송", preview: null, previewLocked: true, scheduleHint: null });
+  const kv = makeKV({
+    "sub:900:111": JSON.stringify(sub({ silent: "all", mentionType: "everyone" })),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["1001"] }),
+    "snap:live": JSON.stringify({ live: {} }),
+  });
+  const env = envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [pending(), notice({ id: "1001" })] }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+  const sent = [];
+  const deliver = async ({ payload }) => {
+    sent.push(payload);
+    return { ok: true, status: 200, messageId: "msg-7200" };
+  };
+  await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+  assert.equal(sent[0].flags, 4096, "처음 보낼 때는 무음으로");
+
+  const later = envWith(kv, {
+    "/api/notices": () =>
+      jsonResponse({ notices: [{ ...pending(), scheduleHint: "18:20 · 방송 예정", broadcastTime: "18:20" }, notice({ id: "1001" })] }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+  const patched = [];
+  await runWatch({
+    env: later,
+    fetchImpl: later.__fetch,
+    now: NOW + 2 * 60 * 1000,
+    deliver: collectDeliver(),
+    patch: async ({ payload }) => {
+      patched.push(payload);
+      return { ok: true, status: 200 };
+    },
+  });
+  assert.equal(patched.length, 1);
+  assert.equal(patched[0].flags, undefined, "PATCH 는 기존 그대로 flags 를 보내지 않는다");
+  assert.equal(patched[0].content, "@everyone 🍷 아카네 리제 · ⏰ 18:20 방송");
+  assert.deepEqual(patched[0].allowed_mentions, { parse: [] });
+});
+
+test("withSilent 는 카페·생방 종류에 맞게 flags 4096 을 붙인다", () => {
+  const base = { content: "x", embeds: [] };
+  assert.deepEqual(withSilent(base, { silent: "off" }, "cafe"), base);
+  assert.deepEqual(withSilent(base, {}, "cafe"), base);
+  assert.equal(withSilent(base, { silent: "cafe" }, "cafe").flags, 4096);
+  assert.equal(withSilent(base, { silent: "cafe" }, "live").flags, undefined);
+  assert.equal(withSilent(base, { silent: "all" }, "cafe").flags, 4096);
+  assert.equal(withSilent(base, { silent: "all" }, "live").flags, 4096);
+  assert.equal(withSilent({ ...base, flags: 4 }, { silent: "all" }, "cafe").flags, 4 | 4096);
 });

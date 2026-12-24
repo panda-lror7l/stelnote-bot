@@ -267,6 +267,7 @@ ${cmdBlock("/공지 설정 채널:#스텔공지 종류:전체")}
 <div class="opt"><dt><code>종류</code><span class="tag">선택</span></dt><dd>전체 (방송 시작 + 카페 공지) · 카페 공지만 · 방송 시작만</dd></div>
 <div class="opt"><dt><code>중요만</code><span class="tag">선택</span></dt><dd>휴방·시간변경처럼 제목에 표시가 붙은 글만</dd></div>
 <div class="opt"><dt><code>멘션</code><span class="tag">선택</span></dt><dd>알림과 함께 ping 할 대상 (@everyone · @here · 서버장 · 원하는 역할)</dd></div>
+<div class="opt"><dt><code>무음</code><span class="tag">선택</span></dt><dd>끄기(기본) · 카페 공지만 무음 · 전체 무음 (카페+생방) — 알림 소리·푸시 없이 조용히 받아요</dd></div>
 </dl>
 <div class="tip"><span class="k">TIP</span><span>설정은 <code class="cmd">/공지 목록</code> 으로 확인하고 <code class="cmd">/공지 해제</code> 로 끌 수 있어요.</span></div>
 </section>

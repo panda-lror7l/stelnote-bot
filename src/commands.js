@@ -1,7 +1,7 @@
 // 슬래시 커맨드 정의와 처리.
 //   /상태 [멤버]                        생방송·방종·휴방·일정 공지
 //   /대시보드                          봇이 지금 잘 돌고 있는지 한 장으로
-//   /공지 설정 채널 [멤버] [중요만] [종류] [멘션] [역할]  이 채널로 새 카페 글·방송 시작 알림
+//   /공지 설정 채널 [멤버] [중요만] [종류] [멘션] [역할] [무음]  이 채널로 새 카페 글·방송 시작 알림
 //   /공지 보기 [멤버] [중요만]          최신 공지 바로 보기
 //   /공지 해제 채널                    알림 끄기
 //   /공지 목록                         이 서버에 걸린 알림
@@ -26,16 +26,19 @@ import { getNotices, getStatus } from "./api.js";
 import {
   ALERT_TYPES,
   MENTION_TYPES,
+  SILENT_MODES,
   deleteSubscription,
   getBroadcastChannel,
   getSubscription,
   listGuildSubscriptions,
+  normalizeSilent,
   normalizeTypes,
   saveBroadcastChannel,
   saveSubscription,
 } from "./store.js";
 import {
   ALERT_TYPE_CHOICES,
+  SILENT_CHOICES,
   broadcastChannelDisabledEmbed,
   broadcastChannelSetEmbed,
   errorEmbed,
@@ -48,7 +51,7 @@ import {
   setupEmbed,
   statusEmbed,
 } from "./embeds.js";
-import { ensureSnapshot } from "./watch.js";
+import { ensureSnapshot, withSilent } from "./watch.js";
 import { collectHealth, dashboardPayload } from "./dashboard.js";
 import { REPORT_CHOICES, REPORT_BODY_MAX, REPORT_BODY_MIN, reportCommand, reportStatusAdminCommand, reportStatusCommand } from "./report.js";
 import { replyCommand } from "./reply.js";
@@ -157,6 +160,13 @@ export const COMMANDS = [
             name: "역할",
             description: "`멘션: 원하는 역할` 일 때 ping 할 역할",
             required: false,
+          },
+          {
+            type: 3,
+            name: "무음",
+            description: "알림 소리·푸시 끄기 (비우면 기존 설정 유지 / 처음엔 끄기)",
+            required: false,
+            choices: SILENT_CHOICES,
           },
         ],
       },
@@ -346,7 +356,7 @@ function noticeCommand({ env, interaction, fetchImpl, now, guildId, sub, options
   }
 
   if (sub === "설정") return setupNotice({ env, kv, interaction, fetchImpl, now, guildId, options, resolved });
-  if (sub === "보기") return viewNotices({ env, fetchImpl, now, options });
+  if (sub === "보기") return viewNotices({ env, kv, fetchImpl, now, guildId, interaction, options });
   if (sub === "해제") return removeNotice({ env, kv, interaction, fetchImpl, now, guildId, options, resolved });
   if (sub === "목록") return listNotices({ kv, guildId });
   if (sub === "테스트") return testNotice({ kv, guildId, fetchImpl, now });
@@ -380,7 +390,12 @@ function testNotice({ kv, guildId, fetchImpl, now }) {
         for (const sub of subs) {
           if (!sub.webhookId || !sub.webhookToken || seen.has(sub.webhookId)) continue;
           seen.add(sub.webhookId);
-          targets.push({ channelId: String(sub.channelId || ""), webhookId: sub.webhookId, webhookToken: sub.webhookToken });
+          targets.push({
+            channelId: String(sub.channelId || ""),
+            webhookId: sub.webhookId,
+            webhookToken: sub.webhookToken,
+            silent: normalizeSilent(sub.silent),
+          });
         }
         const broadcast = await getBroadcastChannel(kv, guildId).catch(() => null);
         if (broadcast && broadcast.webhookId && broadcast.webhookToken && !seen.has(broadcast.webhookId)) {
@@ -389,6 +404,7 @@ function testNotice({ kv, guildId, fetchImpl, now }) {
             channelId: String(broadcast.channelId || ""),
             webhookId: broadcast.webhookId,
             webhookToken: broadcast.webhookToken,
+            silent: "off",
           });
         }
       } catch {
@@ -402,11 +418,13 @@ function testNotice({ kv, guildId, fetchImpl, now }) {
         };
       }
 
-      const payload = { embeds: [noticeTestEmbed({ now })], allowed_mentions: { parse: [] } };
+      const testEmbed = noticeTestEmbed({ now });
       let ok = 0;
+      let silentOk = 0;
       let fail = 0;
       const okChannels = [];
       for (const target of targets.slice(0, 10)) {
+        const payload = withSilent({ embeds: [testEmbed], allowed_mentions: { parse: [] } }, target, "cafe");
         let sent;
         try {
           sent = await executeWebhook({
@@ -420,6 +438,7 @@ function testNotice({ kv, guildId, fetchImpl, now }) {
         }
         if (sent && sent.ok) {
           ok += 1;
+          if (payload.flags) silentOk += 1;
           if (target.channelId) okChannels.push(`<#${target.channelId}>`);
         } else {
           fail += 1;
@@ -430,6 +449,7 @@ function testNotice({ kv, guildId, fetchImpl, now }) {
       if (ok > 0) {
         lines.push(`✅ ${ok}개 채널에 테스트 알림을 보냈어요${okChannels.length ? ` — ${okChannels.join(" ")}` : ""}.`);
         lines.push("알림이 잘 도착했다면 설정이 끝난 거예요!");
+        if (silentOk > 0) lines.push(`🔇 무음 설정이 켜진 ${silentOk}개 채널에는 소리·푸시 없이 조용히 보냈어요.`);
       }
       if (fail > 0) {
         lines.push(`⚠️ ${fail}개 채널에는 보내지 못했어요. 봇에게 그 채널의 **웹훅 관리** 권한이 있는지 확인해 주세요.`);
@@ -446,6 +466,7 @@ function setupNotice({ env, kv, interaction, fetchImpl, now, guildId, options, r
   const typeOption = options["종류"] === undefined ? null : String(options["종류"]);
   const mentionOption = options["멘션"] === undefined || options["멘션"] === null ? "" : String(options["멘션"]);
   const roleOption = options["역할"] ? String(options["역할"]) : "";
+  const silentOption = options["무음"] === undefined || options["무음"] === null ? "" : String(options["무음"]);
 
   if (!guildId) {
     return { response: reply({ content: "서버 안에서만 쓸 수 있어요.", ephemeral: true }) };
@@ -461,6 +482,9 @@ function setupNotice({ env, kv, interaction, fetchImpl, now, guildId, options, r
   }
   if (mentionOption && !MENTION_TYPES.includes(mentionOption)) {
     return { response: reply({ content: "모르는 멘션 설정이에요.", ephemeral: true }) };
+  }
+  if (silentOption && !SILENT_MODES.includes(silentOption)) {
+    return { response: reply({ content: "모르는 무음 설정이에요.", ephemeral: true }) };
   }
 
   const channel = resolved && resolved.channels ? resolved.channels[channelId] : null;
@@ -534,6 +558,8 @@ function setupNotice({ env, kv, interaction, fetchImpl, now, guildId, options, r
 
         // 종류를 비우면 기존 설정을 그대로 두고, 처음 설정이면 전체(all)로 저장합니다.
         const types = typeOption !== null ? typeOption : previous ? normalizeTypes(previous.types) : "all";
+        // 무음도 비우면 기존 설정을 그대로 두고, 처음 설정이면 끄기(off)로 저장합니다.
+        const silent = silentOption || (previous ? normalizeSilent(previous.silent) : "off");
 
         const saved = await saveSubscription(kv, {
           guildId,
@@ -543,6 +569,7 @@ function setupNotice({ env, kv, interaction, fetchImpl, now, guildId, options, r
           memberId,
           importantOnly,
           types,
+          silent,
           mentionType,
           mentionRoleId,
           mentionRoleName,
@@ -577,6 +604,8 @@ function setupNotice({ env, kv, interaction, fetchImpl, now, guildId, options, r
         if (types === "cafe") detailParts.push("카페 공지만");
         else if (types === "live") detailParts.push("방송 시작만");
         if (importantOnly) detailParts.push("중요만");
+        if (silent === "cafe") detailParts.push("카페 무음");
+        else if (silent === "all") detailParts.push("전체 무음");
         try {
           await recordInteractionEvent({
             env,
@@ -883,10 +912,11 @@ function disableBroadcastChannel({ env, kv, interaction, fetchImpl, now, guildId
   };
 }
 
-function viewNotices({ env, fetchImpl, now, options }) {
+function viewNotices({ env, kv, fetchImpl, now, guildId, interaction, options }) {
   const memberId = options["멤버"] ? String(options["멤버"]) : "";
   const importantOnly = Boolean(options["중요만"]);
   const label = memberId ? memberName(memberId) : importantOnly ? "중요만" : "";
+  const channelId = interaction && interaction.channel_id ? String(interaction.channel_id) : "";
 
   return {
     response: deferred(),
@@ -897,7 +927,12 @@ function viewNotices({ env, fetchImpl, now, options }) {
           { member: memberId || undefined, limit: 10, type: importantOnly ? "important" : undefined },
           { fetchImpl }
         );
-        return { embeds: [noticesEmbed(data, { now, label })] };
+        let silent = "off";
+        if (guildId && channelId) {
+          const subscription = await getSubscription(kv, guildId, channelId).catch(() => null);
+          silent = normalizeSilent(subscription && subscription.silent);
+        }
+        return { embeds: [noticesEmbed(data, { now, label, silent })] };
       } catch {
         return { embeds: [errorEmbed("공지를 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.")] };
       }

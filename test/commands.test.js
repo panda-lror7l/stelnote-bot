@@ -3,11 +3,12 @@ import test from "node:test";
 import { COMMANDS, runCommand } from "../src/commands.js";
 import { jsonResponse, makeFetch, makeKV, notice, statusPayload, NOW } from "./helpers.js";
 
-function interactionOf({ name, sub, options = [], guildId = "900", resolved = {} }) {
+function interactionOf({ name, sub, options = [], guildId = "900", resolved = {}, channelId = "" }) {
   return {
     type: 2,
     token: "interaction-token",
     guild_id: guildId,
+    ...(channelId ? { channel_id: channelId } : {}),
     data: {
       name,
       options: sub ? [{ name: sub, type: 1, options }] : options,
@@ -737,10 +738,10 @@ function setupInteraction(options, resolved = { channels: { 111: { type: 0 } } }
   return interactionOf({ name: "공지", sub: "설정", options, resolved });
 }
 
-test("/공지 설정 정의에 멘션·역할 옵션이 종류 뒤에 붙는다", () => {
+test("/공지 설정 정의에 멘션·역할·무음 옵션이 종류 뒤에 붙는다", () => {
   const notice = COMMANDS.find((command) => command.name === "공지");
   const setup = notice.options.find((option) => option.type === 1 && option.name === "설정");
-  assert.deepEqual(setup.options.map((option) => option.name), ["채널", "멤버", "중요만", "종류", "멘션", "역할"]);
+  assert.deepEqual(setup.options.map((option) => option.name), ["채널", "멤버", "중요만", "종류", "멘션", "역할", "무음"]);
   const mention = setup.options.find((option) => option.name === "멘션");
   assert.equal(mention.type, 3);
   assert.equal(mention.required, false);
@@ -749,6 +750,14 @@ test("/공지 설정 정의에 멘션·역할 옵션이 종류 뒤에 붙는다"
   const role = setup.options.find((option) => option.name === "역할");
   assert.equal(role.type, 8);
   assert.equal(role.required, false);
+  const silent = setup.options.find((option) => option.name === "무음");
+  assert.equal(silent.type, 3);
+  assert.equal(silent.required, false);
+  assert.deepEqual(silent.choices, [
+    { name: "끄기 (기본, 알림 울림)", value: "off" },
+    { name: "카페 공지만 무음", value: "cafe" },
+    { name: "전체 무음 (카페+생방)", value: "all" },
+  ]);
 });
 
 test("/공지 설정 은 멘션을 비우면 처음엔 멘션 없음(ping 하지 않음)으로 저장한다", async () => {
@@ -871,4 +880,122 @@ test("/공지 목록 은 걸린 멘션 대상을 함께 보여 준다", async ()
   const line333 = payload.embeds[0].description.split("\n").find((line) => line.includes("<#333>"));
   assert.ok(line333, "333 채널 줄이 있다");
   assert.equal(line333.includes("ping"), false, "멘션 없는 채널에는 ping 표시를 붙이지 않는다");
+});
+
+// ---------- /공지 설정 무음 ----------
+
+test("/공지 설정 무음:카페·전체·끄기 를 저장하고 답장에 표시한다", async () => {
+  for (const [value, label, badge] of [
+    ["off", "끄기 (알림 울림)", "끄기 (알림 울림)"],
+    ["cafe", "🔇 카페 공지만 무음", "🔇 카페 공지만 무음"],
+    ["all", "🔇 전체 무음 (카페+생방)", "🔇 전체 무음 (카페+생방)"],
+  ]) {
+    const kv = makeKV();
+    const env = envWith(kv);
+    const result = await run(
+      { interaction: setupInteraction([{ name: "채널", type: 7, value: "111" }, { name: "무음", type: 3, value }]) },
+      env
+    );
+    assert.equal(result.response.type, 5);
+    const payload = await result.work();
+    assert.match(payload.embeds[0].title, /공지 알림을 걸었어요/);
+    assert.ok(payload.embeds[0].description.includes(`• 무음: ${label}`), `${value} 답장에 무음 표시`);
+    const saved = await kv.get("sub:900:111", "json");
+    assert.equal(saved.silent, value);
+    assert.ok(payload.embeds[0].description.includes(badge));
+  }
+});
+
+test("/공지 설정 은 무음을 비우면 기존 무음 설정을 지킨다 (처음이면 끄기)", async () => {
+  const kv = makeKV();
+  const env = envWith(kv);
+  const first = await (await run({ interaction: setupInteraction([{ name: "채널", type: 7, value: "111" }]) }, env)).work();
+  assert.ok(first.embeds[0].description.includes("• 무음: 끄기 (알림 울림)"));
+  assert.equal((await kv.get("sub:900:111", "json")).silent, "off");
+
+  await (await run({ interaction: setupInteraction([{ name: "채널", type: 7, value: "111" }, { name: "무음", type: 3, value: "cafe" }]) }, env)).work();
+  assert.equal((await kv.get("sub:900:111", "json")).silent, "cafe");
+
+  const again = await (await run({ interaction: setupInteraction([{ name: "채널", type: 7, value: "111" }]) }, env)).work();
+  assert.ok(again.embeds[0].description.includes("• 무음: 🔇 카페 공지만 무음"));
+  assert.equal((await kv.get("sub:900:111", "json")).silent, "cafe");
+
+  await (await run({ interaction: setupInteraction([{ name: "채널", type: 7, value: "111" }, { name: "무음", type: 3, value: "off" }]) }, env)).work();
+  assert.equal((await kv.get("sub:900:111", "json")).silent, "off");
+});
+
+test("/공지 설정 은 모르는 무음 설정을 거절한다", async () => {
+  const kv = makeKV();
+  const env = envWith(kv);
+  const result = await run(
+    { interaction: setupInteraction([{ name: "채널", type: 7, value: "111" }, { name: "무음", type: 3, value: "loud" }]) },
+    env
+  );
+  assert.equal(result.response.type, 4);
+  assert.match(result.response.data.content, /모르는 무음 설정/);
+  assert.equal(env.__fetch.calls.length, 0);
+});
+
+test("/공지 목록 은 무음이 켜진 채널에만 배지를 붙인다", async () => {
+  const kv = makeKV({
+    "subs:all": JSON.stringify({
+      subscriptions: [
+        { guildId: "900", channelId: "111", webhookId: "a", webhookToken: "b", memberId: null, importantOnly: false, types: "all", silent: "cafe" },
+        { guildId: "900", channelId: "222", webhookId: "c", webhookToken: "d", memberId: "tabi", importantOnly: false, types: "all", silent: "all" },
+        { guildId: "900", channelId: "333", webhookId: "e", webhookToken: "f", memberId: null, importantOnly: false, types: "all", silent: "off" },
+        { guildId: "900", channelId: "444", webhookId: "g", webhookToken: "h", memberId: null, importantOnly: false, types: "all" },
+      ],
+    }),
+  });
+  const env = envWith(kv);
+  const result = await run({ interaction: interactionOf({ name: "공지", sub: "목록" }) }, env);
+  const payload = await result.work();
+  const lines = payload.embeds[0].description.split("\n");
+  const lineOf = (channel) => lines.find((line) => line.includes(`<#${channel}>`));
+  assert.match(lineOf("111"), /🔇 카페 무음/);
+  assert.match(lineOf("222"), /🔇 전체 무음/);
+  assert.equal(lineOf("333").includes("🔇"), false, "끄기 설정에는 배지를 붙이지 않는다");
+  assert.equal(lineOf("444").includes("🔇"), false, "예전 구독에도 배지를 붙이지 않는다");
+});
+
+test("/공지 보기 는 이 채널에 무음이 켜져 있으면 footer 에 배지를 보여 준다", async () => {
+  const kv = makeKV({
+    "sub:900:111": JSON.stringify({ guildId: "900", channelId: "111", webhookId: "wh1", webhookToken: "t1", memberId: null, importantOnly: false, types: "all", silent: "all" }),
+    "sub:900:222": JSON.stringify({ guildId: "900", channelId: "222", webhookId: "wh2", webhookToken: "t2", memberId: null, importantOnly: false, types: "all", silent: "cafe" }),
+    "sub:900:333": JSON.stringify({ guildId: "900", channelId: "333", webhookId: "wh3", webhookToken: "t3", memberId: null, importantOnly: false, types: "all", silent: "off" }),
+  });
+  const env = envWith(kv);
+  const view = async (channelId) => {
+    const result = await run({ interaction: interactionOf({ name: "공지", sub: "보기", channelId }) }, env);
+    return (await result.work()).embeds[0];
+  };
+  assert.match((await view("111")).footer.text, /🔇 전체 무음/);
+  assert.match((await view("222")).footer.text, /🔇 카페 무음/);
+  assert.equal((await view("333")).footer.text, "최근 2건 · 스텔노트 팬 도구");
+  assert.equal((await view("999")).footer.text, "최근 2건 · 스텔노트 팬 도구");
+});
+
+test("/공지 테스트 는 무음이 켜진 채널로 보낼 때만 flags 4096 을 붙인다", async () => {
+  const kv = makeKV({
+    "subs:all": JSON.stringify({
+      subscriptions: [
+        { guildId: "900", channelId: "111", webhookId: "wh1", webhookToken: "t1", silent: "cafe" },
+        { guildId: "900", channelId: "222", webhookId: "wh2", webhookToken: "t2", silent: "all" },
+        { guildId: "900", channelId: "333", webhookId: "wh3", webhookToken: "t3", silent: "off" },
+      ],
+    }),
+  });
+  const env = envWith(kv, {
+    "/webhooks/wh1/t1": () => jsonResponse({}, 204),
+    "/webhooks/wh2/t2": () => jsonResponse({}, 204),
+    "/webhooks/wh3/t3": () => jsonResponse({}, 204),
+  });
+  const result = await run({ interaction: interactionOf({ name: "공지", sub: "테스트" }) }, env);
+  const payload = await result.work();
+  assert.match(payload.content, /3개 채널에 테스트 알림을 보냈어요/);
+  assert.match(payload.content, /🔇 무음 설정이 켜진 2개 채널에는 소리·푸시 없이 조용히 보냈어요/);
+  const bodyOf = (webhook) => JSON.parse(env.__fetch.calls.find((call) => call.url.includes(`/webhooks/${webhook}/`)).init.body);
+  assert.equal(bodyOf("wh1").flags, 4096);
+  assert.equal(bodyOf("wh2").flags, 4096);
+  assert.equal(bodyOf("wh3").flags, undefined);
 });

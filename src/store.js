@@ -1,5 +1,5 @@
 // KV 저장소 모양.
-//   sub:{guildId}:{channelId}  이 채널의 알림 설정(웹훅 주소, 멤버 필터, 알림 종류 types)
+//   sub:{guildId}:{channelId}  이 채널의 알림 설정(웹훅 주소, 멤버 필터, 알림 종류 types, 무음 silent)
 //   subs:all                   같은 설정들의 색인(목록 조회를 아끼려고 함께 둡니다)
 //   snap:notices               마지막으로 본 카페 글 id 목록
 //   snap:live                  생방송 중인 멤버와 방송 시작 시각
@@ -27,6 +27,14 @@ export const ALERT_TYPES = ["all", "cafe", "live"];
 /** 알림 종류를 'all' | 'cafe' | 'live' 로 다듬습니다. 예전 구독처럼 값이 없으면 'all'. */
 export function normalizeTypes(value) {
   return value === "cafe" || value === "live" ? value : "all";
+}
+
+// 무음 설정: off = 알림 울림(기본), cafe = 카페 공지만 무음, all = 카페·생방 모두 무음
+export const SILENT_MODES = ["off", "cafe", "all"];
+
+/** 무음 설정을 'off' | 'cafe' | 'all' 로 다듬습니다. 예전 구독처럼 값이 없으면 'off'. */
+export function normalizeSilent(value) {
+  return value === "cafe" || value === "all" ? value : "off";
 }
 
 export function subscriptionKey(guildId, channelId) {
@@ -81,6 +89,7 @@ export async function saveSubscription(kv, subscription) {
     memberId: subscription.memberId ? String(subscription.memberId) : null,
     importantOnly: Boolean(subscription.importantOnly),
     types: normalizeTypes(subscription.types),
+    silent: normalizeSilent(subscription.silent),
     mentionType: normalizeMentionType(subscription.mentionType),
     mentionRoleId: "",
     mentionRoleName: "",

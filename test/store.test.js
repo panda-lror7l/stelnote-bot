@@ -3,10 +3,12 @@ import test from "node:test";
 import {
   ALERT_TYPES,
   KEY,
+  SILENT_MODES,
   countSubscriptions,
   deleteSubscription,
   listAllSubscriptions,
   listGuildSubscriptions,
+  normalizeSilent,
   normalizeTypes,
   saveSubscription,
 } from "../src/store.js";
@@ -143,4 +145,33 @@ test("예전 구독처럼 types 가 없는 기록은 all 로 읽힌다", async (
   assert.equal(subs.length, 1);
   assert.equal(subs[0].types, undefined);
   assert.equal(normalizeTypes(subs[0].types), "all");
+});
+
+test("saveSubscription 은 무음(silent)을 저장하고, 없거나 잘못된 값은 off 로 채운다", async () => {
+  assert.deepEqual(SILENT_MODES, ["off", "cafe", "all"]);
+  assert.equal(normalizeSilent(undefined), "off");
+  assert.equal(normalizeSilent("off"), "off");
+  assert.equal(normalizeSilent("cafe"), "cafe");
+  assert.equal(normalizeSilent("all"), "all");
+  assert.equal(normalizeSilent("weird"), "off");
+
+  const kv = makeKV();
+  assert.equal((await saveSubscription(kv, legacy("900", "111"))).silent, "off");
+  assert.equal((await saveSubscription(kv, legacy("900", "222", { silent: "cafe" }))).silent, "cafe");
+  assert.equal((await saveSubscription(kv, legacy("900", "333", { silent: "all" }))).silent, "all");
+  assert.equal((await saveSubscription(kv, legacy("900", "444", { silent: "weird" }))).silent, "off");
+
+  const subs = await listAllSubscriptions(kv);
+  assert.equal(subs.find((row) => row.channelId === "222").silent, "cafe");
+  assert.equal(subs.find((row) => row.channelId === "333").silent, "all");
+  assert.equal((await kv.get("sub:900:222", "json")).silent, "cafe");
+});
+
+test("예전 구독처럼 silent 가 없는 기록은 off 로 읽힌다", async () => {
+  const kv = makeKV({
+    [KEY.subs]: JSON.stringify({ subscriptions: [legacy("900", "111")] }),
+  });
+  const subs = await listAllSubscriptions(kv);
+  assert.equal(subs[0].silent, undefined);
+  assert.equal(normalizeSilent(subs[0].silent), "off");
 });

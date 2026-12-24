@@ -13,6 +13,7 @@ import {
   deleteSubscription,
   listAllSubscriptions,
   mergeSeenIds,
+  normalizeSilent,
   normalizeTypes,
   readSnapshot,
   writeSnapshot,
@@ -25,6 +26,8 @@ const LIVE_ALERT_MAX_AGE_MS = 2 * 60 * 60 * 1000; // 이미 두 시간 넘게 �
 const LAST_WATCH_EVERY_MS = 10 * 60 * 1000;
 // 회원 전용 글은 StelLight 오늘 일정이 몇 분 뒤에 올라올 수 있어, 그동안 보낸 메시지 제목을 채워 넣으려고 기다립니다.
 const PENDING_TIME_TTL_MS = 30 * 60 * 1000;
+// 디스코드 메시지 플래그 — 소리·푸시 알림 없이 조용히 도착하게 합니다(SUPPRESS_NOTIFICATIONS).
+export const SUPPRESS_NOTIFICATIONS = 4096;
 
 /** 크론이 마지막으로 확인한 시각을 남깁니다. 10분 안에 이미 적었으면 건너뜁니다. */
 export async function touchLastWatch(kv, { now = Date.now(), api = "ok", notices = 0, lives = 0 } = {}) {
@@ -114,6 +117,16 @@ export async function ensureSnapshot(env, { fetchImpl = fetch, now = Date.now() 
   await writeSnapshot(kv, KEY.live, { live, at: new Date(now).toISOString() });
   await kv.put(KEY.ready, new Date(now).toISOString());
   return true;
+}
+
+/** 구독의 무음 설정에 맞춰 알림 억제 플래그를 붙입니다. kind 는 "cafe" 또는 "live".
+ *  off = 그대로, cafe = 카페 공지 알림만 무음, all = 카페·생방 모두 무음.
+ *  늦게 PATCH 할 때는 이 함수를 쓰지 않아 기존 수정 동작과 같게 둡니다. */
+export function withSilent(payload, subscription, kind = "cafe") {
+  const silent = normalizeSilent(subscription && subscription.silent);
+  const muted = silent === "all" || (silent === "cafe" && kind === "cafe");
+  if (!muted) return payload;
+  return { ...payload, flags: (Number(payload && payload.flags) || 0) | SUPPRESS_NOTIFICATIONS };
 }
 
 /** 구독의 멘션 설정을 발송 payload 에 얹습니다. 설정이 없으면 그대로(임베드만).
@@ -319,10 +332,11 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
         ? await guildOwnerId({ guildId: String(subscription.guildId || ""), env, fetchImpl, cache: ownerCache })
         : "";
     // 구독에 멘션이 걸려 있으면 content + allowed_mentions 를 함께 보냅니다(배너 요약이 있으면 멘션 뒤에 합칩니다).
-    const sendable = withMention(payload, subscription, ownerId);
+    const { kind = "cafe", ...deliverOptions } = options;
+    const sendable = withSilent(withMention(payload, subscription, ownerId), subscription, kind);
     let response;
     try {
-      response = await deliver({ subscription, payload: sendable, fetchImpl, ...options });
+      response = await deliver({ subscription, payload: sendable, fetchImpl, ...deliverOptions });
     } catch {
       result.failed += 1;
       return null;
@@ -348,7 +362,7 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
     const payload = alertPayload(noticeAlertEmbed(notice), noticeAlertContent(notice));
     for (const subscription of subscriptions) {
       if (!matchesSubscription(subscription, notice)) continue;
-      const response = await deliverTo(subscription, payload, { wait: true });
+      const response = await deliverTo(subscription, payload, { wait: true, kind: "cafe" });
       if (!response) continue;
       result.notices += 1;
       if (!needsTimeFollowUp(notice) || !response.messageId) continue;
@@ -376,7 +390,7 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
     for (const subscription of subscriptions) {
       if (!allowsLiveAlert(subscription)) continue;
       if (subscription.memberId && subscription.memberId !== row.memberId) continue;
-      if (await deliverTo(subscription, payload)) result.lives += 1;
+      if (await deliverTo(subscription, payload, { kind: "live" })) result.lives += 1;
     }
   }
 

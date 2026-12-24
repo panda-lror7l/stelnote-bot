@@ -38,7 +38,7 @@ test("GET /guide — 모바일 3단계 세팅 가이드 페이지를 200 으로 
   assert.match(html, /\/공지 해제/);
   assert.match(html, /\/봇 공지받기 수신:받기/);
   assert.match(html, /\/봇 공지받기 수신:받지 않기/);
-  for (const label of ["채널", "멤버", "종류", "중요만", "멘션"]) {
+  for (const label of ["채널", "멤버", "종류", "중요만", "멘션", "무음"]) {
     assert.ok(html.includes(`<code>${label}</code>`), `옵션 ${label}`);
   }
   for (const cmd of ["/상태", "/공지 보기", "/대시보드", "/제보", "/제보확인", "/도움말", "/공지 목록"]) {

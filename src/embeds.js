@@ -12,7 +12,7 @@ import {
 } from "./config.js";
 import { clampLines, durationText, elapsedText, numberText, timeAgo, timeFull, timeShort, toUnixSeconds, truncate } from "./format.js";
 import { noticeTimeLabel } from "./noticeTime.js";
-import { normalizeTypes } from "./store.js";
+import { normalizeSilent, normalizeTypes } from "./store.js";
 
 // /공지 설정 의 '종류' 선택지와 안내 문구
 export const ALERT_TYPE_CHOICES = [
@@ -25,6 +25,26 @@ export const ALERT_TYPE_LABEL = {
   cafe: "카페 공지만",
   live: "방송 시작만",
 };
+
+// /공지 설정 의 '무음' 선택지와 표기
+export const SILENT_CHOICES = [
+  { name: "끄기 (기본, 알림 울림)", value: "off" },
+  { name: "카페 공지만 무음", value: "cafe" },
+  { name: "전체 무음 (카페+생방)", value: "all" },
+];
+export const SILENT_LABEL = {
+  off: "끄기 (알림 울림)",
+  cafe: "🔇 카페 공지만 무음",
+  all: "🔇 전체 무음 (카페+생방)",
+};
+
+/** 목록·보기용 짧은 무음 배지. 끄면 빈 문자열. */
+export function silentBadge(value) {
+  const silent = normalizeSilent(value);
+  if (silent === "cafe") return "🔇 카페 무음";
+  if (silent === "all") return "🔇 전체 무음";
+  return "";
+}
 
 export const COLOR = {
   ok: 0x57f287,
@@ -228,14 +248,15 @@ export function memberStatusEmbed(row, { now = Date.now() } = {}) {
 }
 
 /** /공지 보기 — 최신 목록. 작성 시각과 본문 한 줄을 같이 보여 줍니다. */
-export function noticesEmbed(payload, { now = Date.now(), label = "" } = {}) {
+export function noticesEmbed(payload, { now = Date.now(), label = "", silent = "off" } = {}) {
   const notices = Array.isArray(payload.notices) ? payload.notices : [];
+  const badge = silentBadge(silent);
   if (!notices.length) {
     return {
       title: "📭 새로 올라온 공지가 없어요",
       description: label ? `${label} 조건에 맞는 글이 없습니다.` : "조건에 맞는 최근 글이 없습니다.",
       color: COLOR.neutral,
-      footer: FOOTER,
+      footer: badge ? { text: `${badge} · 스텔노트 팬 도구` } : FOOTER,
     };
   }
   const lines = notices.map((notice) => {
@@ -257,7 +278,7 @@ export function noticesEmbed(payload, { now = Date.now(), label = "" } = {}) {
     title: label ? `📋 카페 공지 · ${label}` : "📋 카페 공지",
     description: clampLines(lines, 4000),
     color: COLOR.notice,
-    footer: { text: `최근 ${notices.length}건 · 스텔노트 팬 도구` },
+    footer: { text: [`최근 ${notices.length}건`, badge, "스텔노트 팬 도구"].filter(Boolean).join(" · ") },
     timestamp: payload.updatedAt || new Date(now).toISOString(),
   };
 }
@@ -338,6 +359,7 @@ export function setupEmbed(subscription) {
     `• 대상: ${member ? `**${member.name}**` : `**전체 ${NOTICE_MEMBERS.length}명**`}`,
     `• 알림 종류: **${ALERT_TYPE_LABEL[types]}**`,
     `• 멘션: ${mentionLabel(subscription)}`,
+    `• 무음: ${SILENT_LABEL[normalizeSilent(subscription.silent)]}`,
   ];
   if (types !== "live") {
     lines.push(`• 범위: ${subscription.importantOnly ? "**중요 표시가 붙은 글만**" : "**모든 새 글**"} (1분마다 확인)`);
@@ -440,7 +462,9 @@ export function listEmbed(subs) {
     const kind = types === "all" ? "" : ` · ${ALERT_TYPE_LABEL[types]}`;
     const only = sub.importantOnly ? " · 중요만" : "";
     const ping = sub.mentionType && sub.mentionType !== "none" ? ` · ping ${mentionLabel(sub)}` : "";
-    return `• <#${sub.channelId}> — ${who}${kind}${only}${ping}`;
+    const badge = silentBadge(sub.silent);
+    const mute = badge ? ` · ${badge}` : "";
+    return `• <#${sub.channelId}> — ${who}${kind}${only}${ping}${mute}`;
   });
   return {
     title: `🔔 이 서버의 공지 알림 ${subs.length}개`,
@@ -470,7 +494,7 @@ export function helpEmbed() {
     description: [
       "스텔노트(StelNote) 팬 커뮤니티 도구의 카페 공지·치지직 생방송을 디스코드로 전하는 비공식 봇이에요.",
       "",
-      "**/공지 설정** — 채널·멤버·종류(전체/카페 공지만/방송 시작만)를 골라 자동 알림",
+      "**/공지 설정** — 채널·멤버·종류(전체/카페 공지만/방송 시작만)·멘션·무음을 골라 자동 알림",
       "**/공지 테스트** — 설정한 채널로 예시 알림을 보내 보기",
       "**/공지 보기** — 지금 올라온 최신 공지 확인",
       "**/공지 해제 · /공지 목록** — 알림 끄기·정리",

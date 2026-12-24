@@ -468,3 +468,42 @@ test("멤버 15명 모두 오시마크를 갖고, 알림 제목·생방 알림 �
   );
   assert.equal(live.author.name, "💜 사키하네 후야");
 });
+
+// ---------- 무음 설정 표기 ----------
+
+test("설정·목록 임베드는 무음 설정을 켜졌을 때만 짧게 보여 준다", () => {
+  const off = setupEmbed({ channelId: "111", memberId: null, importantOnly: false, silent: "off" });
+  assert.match(off.description, /• 무음: 끄기 \(알림 울림\)/);
+  const cafe = setupEmbed({ channelId: "111", memberId: null, importantOnly: false, silent: "cafe" });
+  assert.match(cafe.description, /• 무음: 🔇 카페 공지만 무음/);
+  const all = setupEmbed({ channelId: "111", memberId: null, importantOnly: false, types: "all", silent: "all" });
+  assert.match(all.description, /• 무음: 🔇 전체 무음 \(카페\+생방\)/);
+  assertEmbedLimits(all);
+
+  const list = listEmbed([
+    { channelId: "111", memberId: "tabi", importantOnly: false, types: "all", silent: "cafe" },
+    { channelId: "222", memberId: null, importantOnly: false, types: "all", silent: "all" },
+    { channelId: "333", memberId: null, importantOnly: false, types: "all", silent: "off" },
+    { channelId: "444", memberId: null, importantOnly: false, types: "all" },
+  ]);
+  assert.match(list.description, /<#111> — 아라하시 타비 · 🔇 카페 무음/);
+  assert.match(list.description, /<#222> — 전체 멤버 · 🔇 전체 무음/);
+  const lines = list.description.split("\n");
+  assert.equal(lines.find((line) => line.includes("<#333>")), "• <#333> — 전체 멤버");
+  assert.equal(lines.find((line) => line.includes("<#444>")), "• <#444> — 전체 멤버");
+  assertEmbedLimits(list);
+});
+
+test("/공지 보기 임베드는 무음 배지를 footer 에만 붙인다", () => {
+  const payload = { updatedAt: "2026-12-13T13:00:00.000Z", notices: [notice({ id: 1, minutesAgo: 2 })] };
+  const normal = noticesEmbed(payload, { now: NOW });
+  assert.equal(normal.footer.text, "최근 1건 · 스텔노트 팬 도구");
+  const muted = noticesEmbed(payload, { now: NOW, silent: "all" });
+  assert.equal(muted.footer.text, "최근 1건 · 🔇 전체 무음 · 스텔노트 팬 도구");
+  assertEmbedLimits(muted);
+
+  const empty = noticesEmbed({ notices: [] }, { now: NOW, silent: "cafe" });
+  assert.equal(empty.footer.text, "🔇 카페 무음 · 스텔노트 팬 도구");
+  const emptyPlain = noticesEmbed({ notices: [] }, { now: NOW });
+  assert.equal(emptyPlain.footer.text, "스텔노트 · 비공식 팬 도구");
+});
