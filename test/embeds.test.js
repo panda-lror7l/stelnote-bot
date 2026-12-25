@@ -238,6 +238,49 @@ test("카페 알림은 제목 아래 본문 앞부분만 간결하게 보여 준
   assert.doesNotMatch(embed.description, /12월 13일/);
 });
 
+test("카페 알림은 3,500자짜리 여러 줄 본문을 줄바꿈째 인용 블록으로 보여 준다", () => {
+  const bodyLines = [];
+  for (let i = 1; i <= 30; i += 1) {
+    bodyLines.push(`${i}번째 줄 ${"내용 ".repeat(30).trim()}`);
+    if (i === 10) bodyLines.push(""); // 빈 줄도 인용 블록 안에 남깁니다.
+  }
+  const body = bodyLines.join("\n").padEnd(3500, "끝");
+  assert.equal(body.length, 3500);
+
+  const embed = noticeAlertEmbed(notice({ id: 4020, title: "긴 공지", tags: ["공지"], preview: body }));
+  assertEmbedLimits(embed);
+  const lines = embed.description.split("\n");
+  assert.equal(lines[0], `> 1번째 줄 ${"내용 ".repeat(30).trim()}`);
+  assert.equal(lines[10], ">", "빈 줄은 빈 인용 줄로 남는다");
+  assert.equal(lines[11], `> 11번째 줄 ${"내용 ".repeat(30).trim()}`);
+  assert.equal(lines[lines.length - 1], "`공지`");
+  // 180자에서 잘리지 않고 끝까지 내려옵니다.
+  assert.match(embed.description, /끝끝끝끝/);
+  assert.ok(!embed.description.includes("…"));
+});
+
+test("3,500자를 넘는 본문은 말줄임표로 자르고 description 은 4,096자 안으로 지킨다", () => {
+  const long = "가".repeat(5000);
+  const embed = noticeAlertEmbed(notice({ id: 4021, title: "아주 긴 공지", tags: ["공지"], preview: long }));
+  assertEmbedLimits(embed);
+  assert.equal(embed.description, `> ${"가".repeat(3499)}…\n\`공지\``);
+
+  // 줄바꿈이 아주 많아 인용 접두사까지 해서 4,096자를 넘는 경우도 안전 상한 안에서 자릅니다.
+  const manyLines = noticeAlertEmbed(
+    notice({ id: 4022, title: "줄 많은 공지", tags: ["공지", "휴방"], preview: "가\n".repeat(2000) })
+  );
+  assertEmbedLimits(manyLines);
+  assert.ok(manyLines.description.length <= 4096);
+  assert.ok(manyLines.description.split("\n").slice(0, -1).every((line) => line.startsWith(">")));
+  assert.ok(manyLines.description.endsWith("`공지` `휴방`"), "태그 줄은 한도 안에서 유지된다");
+});
+
+test("짧은 여러 줄 본문은 빈 줄까지 모든 줄에 인용 표시가 붙는다", () => {
+  const embed = noticeAlertEmbed(notice({ id: 4023, title: "줄 안내", preview: "첫 줄\n\n둘째 줄" }));
+  assertEmbedLimits(embed);
+  assert.equal(embed.description, "> 첫 줄\n>\n> 둘째 줄");
+});
+
 test("카페 알림 임베드 제목은 카페 글 제목만 두고 멤버 이름은 배너 문구에만 넣는다", () => {
   const target = notice({ id: 4010, memberId: "rin", memberName: "아오쿠모 린", menuName: "⭐│린", title: "오늘 방송!" });
   const embed = noticeAlertEmbed(target);

@@ -85,10 +85,50 @@ function noticeWhen(notice) {
 /** 오늘 일정 힌트에 붙이는 출처 표기 — StelLight 는 MIT 라이선스 오픈소스 팬 프로젝트입니다. */
 export const STELLIGHT_CREDIT = "StelLight · MIT";
 
+/** 카페 공지 본문 미리보기 최대 글자 수 — API 가 내려 주는 3,500자까지 그대로 보여 줍니다. */
+export const NOTICE_PREVIEW_MAX = 3500;
+/** 디스코드 임베드 description 한도. */
+export const EMBED_DESCRIPTION_MAX = 4096;
+
+/** 여러 줄 본문을 줄바꿈 그대로 다듬고 max 글자 안으로 자릅니다. */
+function clampMultiline(text, max) {
+  const value = String(text || "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (value.length <= max) return value;
+  return `${value.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
+}
+
+/** 한 줄이면 한 줄, 여러 줄이면 빈 줄까지 모든 줄에 인용 표시를 붙여 블록 인용이 끊기지 않게 합니다. */
+function quoteLines(text) {
+  return text
+    .split("\n")
+    .map((line) => (line ? `> ${line}` : ">"))
+    .join("\n");
+}
+
+/** 본문을 max 글자 안으로 자르고 인용을 붙이되, 인용 표시까지 합친 길이가 budget 을 넘지 않게 합니다. */
+function quoteWithin(text, max, budget) {
+  let limit = Math.max(1, max);
+  for (;;) {
+    const quoted = quoteLines(clampMultiline(text, limit));
+    if (quoted.length <= budget) return quoted;
+    if (limit <= 1) return truncate(quoted, Math.max(1, budget));
+    limit = Math.max(1, limit - (quoted.length - budget));
+  }
+}
+
 /** 본문 미리보기 줄. 없으면 카페 안내를, StelLight 오늘 일정이 있으면 일정 줄을 함께 붙입니다. */
-function previewLines(notice, max = 180) {
-  const text = truncate(notice && notice.preview, max);
-  if (text) return [`> ${text}`];
+function previewLines(notice, max = NOTICE_PREVIEW_MAX, budget = EMBED_DESCRIPTION_MAX) {
+  const raw = String((notice && notice.preview) || "");
+  if (raw.trim()) {
+    const quoted = quoteWithin(raw, max, Math.max(1, budget));
+    if (quoted) return [quoted];
+  }
   const lines = [];
   if (notice && notice.previewLocked) lines.push("> 🔒 회원 전용 글이라 본문 미리보기를 불러올 수 없어요.");
   else lines.push("> 본문 미리보기는 카페에서 확인해 주세요.");
@@ -312,10 +352,13 @@ export function noticeAlertEmbed(notice) {
     color: memberColor(notice.memberId),
     footer: { text: "스텔노트 · 비공식" },
   };
-  const lines = [...previewLines(notice)];
   const tags = tagsText(notice.tags);
-  if (tags) lines.push(tags);
-  embed.description = lines.join("\n");
+  // 본문·태그를 합친 description 이 디스코드 한도(4,096자)를 넘지 않도록 태그 줄 길이를 먼저 빼 둡니다.
+  const tagLine = tags ? truncate(tags, 200) : "";
+  const budget = EMBED_DESCRIPTION_MAX - (tagLine ? tagLine.length + 1 : 0);
+  const lines = [...previewLines(notice, NOTICE_PREVIEW_MAX, budget)];
+  if (tagLine) lines.push(tagLine);
+  embed.description = lines.join("\n").slice(0, EMBED_DESCRIPTION_MAX);
   return embed;
 }
 
