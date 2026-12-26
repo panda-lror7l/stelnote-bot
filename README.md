@@ -187,7 +187,7 @@ x-broadcast-secret: <BROADCAST_SECRET 과 같은 값>
 
 ```bash
 npm install
-npm test                # node:test, 277개
+npm test                # node:test, 278개
 
 npx wrangler kv namespace create STELNOTE_KV   # 나온 id 를 wrangler.toml 에
 npx wrangler secret put DISCORD_PUBLIC_KEY

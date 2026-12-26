@@ -9,6 +9,7 @@
 import { API_BASE } from "./discord.js";
 import { safeEqual } from "./broadcast.js";
 import { truncate } from "./format.js";
+import { jsonHeaders } from "./security.js";
 
 export const EVENTS_KEY = "events:server";
 export const EVENTS_PATH = "/api/events";
@@ -17,7 +18,9 @@ export const GUILD_NAME_PREFIX = "guild:name:";
 /** 서버 이름을 다시 조회하기까지 버틸 시간 — 이름이 바뀌어도 하루면 따라갑니다. */
 export const GUILD_NAME_TTL_MS = 24 * 60 * 60 * 1000;
 
-const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
+const JSON_HEADERS = jsonHeaders({
+  "content-type": "application/json; charset=utf-8",
+});
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });

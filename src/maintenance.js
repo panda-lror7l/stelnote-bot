@@ -11,6 +11,8 @@
 //     서비스 바인딩(TABI_MY_BOT)이 있으면 그쪽으로, 없으면 MAINTENANCE_URL 로 부릅니다.
 //   · 1.5초 안에 답이 없거나 실패하면 잠금이 없는 것으로 보고 명령을 그대로 실행합니다(fail-open).
 
+import { jsonHeaders } from "./security.js";
+
 export const DEFAULT_MAINTENANCE_URL = "https://tabi-my-bot.stelnote.workers.dev/api/maintenance";
 export const MAINTENANCE_URL = "https://tabi-my-bot/api/maintenance";
 export const MAINTENANCE_TIMEOUT_MS = 1500;
@@ -304,9 +306,9 @@ export async function loadPublicMaintenanceSummary(env, { fetchImpl = fetch, tim
 /** GET /api/maintenance — 상태 페이지·stelnote-api 가 읽는 공개 점검 요약. 인증 없음 · 캐시 금지. */
 export async function handlePublicMaintenanceRequest({ request, env, fetchImpl = fetch, timeoutMs } = {}) {
   const headers = {
+    ...jsonHeaders({ public: true }),
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
-    "access-control-allow-origin": "*",
   };
   const method = request && request.method ? request.method : "GET";
   if (method !== "GET" && method !== "HEAD") {

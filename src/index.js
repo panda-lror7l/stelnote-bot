@@ -39,6 +39,7 @@ import {
 import { REPORT_STATUS_BUTTON_PREFIX, REPORT_STATUS_SELECT_PREFIX } from "./reportStatus.js";
 import { guidePage } from "./guide.js";
 import { PUBLIC_MAINTENANCE_PATH, handlePublicMaintenanceRequest } from "./maintenance.js";
+import { htmlHeaders, jsonHeaders } from "./security.js";
 import {
   REPLY_BUTTON_PREFIX,
   REPLY_MODAL_PREFIX,
@@ -47,10 +48,11 @@ import {
   replyModalSubmit,
 } from "./reply.js";
 
-const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
-
-function json(body, status = 200) {
-  return new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
+function json(body, status = 200, options = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: jsonHeaders({ "content-type": "application/json; charset=utf-8", ...options }),
+  });
 }
 
 function ephemeralNote() {
@@ -94,7 +96,7 @@ a{color:#8ab4f8}
 <p><small>${DISCLAIMER}</small></p>
 <p><small>데이터: ${API_BASE}</small></p>
 </main></body></html>`,
-    { headers: { "content-type": "text/html; charset=utf-8" } }
+    { headers: htmlHeaders({ "content-type": "text/html; charset=utf-8" }) }
   );
 }
 
@@ -109,13 +111,13 @@ async function handleInteraction(request, env, ctx) {
     timestamp,
     bodyBytes: new TextEncoder().encode(body),
   });
-  if (!valid) return new Response("invalid request signature", { status: 401 });
+  if (!valid) return new Response("invalid request signature", { status: 401, headers: jsonHeaders() });
 
   let interaction;
   try {
     interaction = JSON.parse(body);
   } catch {
-    return new Response("invalid body", { status: 400 });
+    return new Response("invalid body", { status: 400, headers: jsonHeaders() });
   }
 
   if (interaction.type === InteractionType.PING) return json(pong());
@@ -212,12 +214,12 @@ export default {
     if (request.method === "GET" || request.method === "HEAD") {
       if (path === "/" || path === "/index.html") return landingPage();
       if (path === "/guide") return guidePage();
-      if (path === "/health") return json({ ok: true, name: APP_NAME_EN, api: API_BASE });
+      if (path === "/health") return json({ ok: true, name: APP_NAME_EN, api: API_BASE }, 200, { public: true });
       // 공개 점검 요약 — 개인 봇 `/점검모드` 의 공개 범위(all·stelnote·clip) 잠금만 추려 줍니다(상태 페이지·stelnote-api 용).
       if (path === PUBLIC_MAINTENANCE_PATH) return handlePublicMaintenanceRequest({ request, env });
       // 개인 봇(tabi-my-bot) `/서버현황` 2페이지가 읽는 서버 변동 기록 — BROADCAST_SECRET 으로 잠급니다.
       if (path === EVENTS_PATH) return handleEventsRequest({ request, env });
-      if (path === "/commands") return json({ ok: true, ...commandHelp() });
+      if (path === "/commands") return json({ ok: true, ...commandHelp() }, 200, { public: true });
       return json({ ok: false, error: "not_found" }, 404);
     }
 

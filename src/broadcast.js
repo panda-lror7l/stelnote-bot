@@ -15,6 +15,7 @@ import { LOGO_URL, WEBHOOK_NAME } from "./config.js";
 import { broadcastEmbed } from "./embeds.js";
 import { API_BASE, executeWebhook } from "./discord.js";
 import { listAllSubscriptions, listBroadcastStates, normalizeMentionType } from "./store.js";
+import { jsonHeaders } from "./security.js";
 
 export const BROADCAST_PATH = "/api/broadcast";
 export const DEFAULT_TITLE = "📢 스텔노트 알림 봇 안내";
@@ -22,7 +23,9 @@ export const DEFAULT_COLOR = 0xa9e5ff;
 export const MAX_CONTENT = 4000;
 export const SEND_GAP_MS = 50;
 
-const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
+const JSON_HEADERS = jsonHeaders({
+  "content-type": "application/json; charset=utf-8",
+});
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });

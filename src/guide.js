@@ -3,6 +3,7 @@
 //   공개 페이지이므로 운영 사정(한도·인증)은 적지 않고, 실제 명령어 이름과 순서만 담습니다.
 
 import { APP_NAME, APP_NAME_EN, DISCLAIMER, GUIDE_URL, INVITE_URL, LOGO_URL, SITE_URL, SOURCE_URL } from "./config.js";
+import { htmlHeaders } from "./security.js";
 
 const STYLE = `
 :root{
@@ -348,9 +349,9 @@ ${cmdBlock("/봇 공지받기 수신:받기")}
 </html>`;
   return new Response(html, {
     status: 200,
-    headers: {
+    headers: htmlHeaders({
       "content-type": "text/html; charset=utf-8",
       "cache-control": "public, max-age=300",
-    },
+    }),
   });
 }

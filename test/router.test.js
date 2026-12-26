@@ -246,3 +246,49 @@ test("제보 답변 모달을 내면 DM 을 보내고 채널에 기록을 남긴
   const patch = calls.find((call) => call.url.includes("/messages/@original"));
   assert.match(JSON.parse(patch.init.body).content, /답변을 DM 으로 보냈어요/);
 });
+
+test("보안 응답 헤더 — 공개 응답은 CORS 포함, 비공개 응답은 CORS 없음", async () => {
+  const health = await worker.fetch(new Request("https://bot.test/health"), env(), makeCtx());
+  assert.equal(health.status, 200);
+  assert.equal(health.headers.get("strict-transport-security"), "max-age=31536000; includeSubDomains");
+  assert.equal(health.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(health.headers.get("x-frame-options"), "DENY");
+  assert.equal(health.headers.get("referrer-policy"), "strict-origin-when-cross-origin");
+  assert.equal(health.headers.get("permissions-policy"), "camera=(), microphone=(), geolocation=()");
+  assert.equal(health.headers.get("content-security-policy"), "default-src 'none'; frame-ancestors 'none'");
+  assert.equal(health.headers.get("access-control-allow-origin"), "*");
+  assert.equal(health.headers.get("content-type"), "application/json; charset=utf-8");
+
+  const commands = await worker.fetch(new Request("https://bot.test/commands"), env(), makeCtx());
+  assert.equal(commands.status, 200);
+  assert.equal(commands.headers.get("access-control-allow-origin"), "*");
+  assert.equal(commands.headers.get("x-content-type-options"), "nosniff");
+
+  const page = await worker.fetch(new Request("https://bot.test/"), env(), makeCtx());
+  assert.equal(page.headers.get("strict-transport-security"), "max-age=31536000; includeSubDomains");
+  assert.equal(page.headers.get("x-frame-options"), "DENY");
+  assert.match(page.headers.get("content-security-policy"), /default-src 'none'/);
+  assert.match(page.headers.get("content-security-policy"), /style-src 'unsafe-inline'/);
+  assert.match(page.headers.get("content-security-policy"), /frame-ancestors 'none'/);
+
+  const guide = await worker.fetch(new Request("https://bot.test/guide"), env(), makeCtx());
+  const csp = guide.headers.get("content-security-policy");
+  assert.match(csp, /script-src 'unsafe-inline'/);
+  assert.match(csp, /img-src https:\/\/raw\.githubusercontent\.com/);
+  assert.match(csp, /frame-ancestors 'none'/);
+  assert.equal(guide.headers.get("access-control-allow-origin"), null);
+
+  const notFound = await worker.fetch(new Request("https://bot.test/nope"), env(), makeCtx());
+  assert.equal(notFound.status, 404);
+  assert.equal(notFound.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(notFound.headers.get("access-control-allow-origin"), null);
+
+  const unauthorized = await worker.fetch(signedRequest(JSON.stringify({ type: 1 }), { badSignature: true }), env(), makeCtx());
+  assert.equal(unauthorized.status, 401);
+  assert.equal(unauthorized.headers.get("x-frame-options"), "DENY");
+  assert.equal(unauthorized.headers.get("access-control-allow-origin"), null);
+
+  const events = await worker.fetch(new Request("https://bot.test/api/events"), env(), makeCtx());
+  assert.equal(events.headers.get("access-control-allow-origin"), null);
+  assert.equal(events.headers.get("x-content-type-options"), "nosniff");
+});
