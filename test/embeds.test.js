@@ -251,7 +251,7 @@ test("카페 알림은 3,500자짜리 여러 줄 본문을 줄바꿈째 인용 �
   assertEmbedLimits(embed);
   const lines = embed.description.split("\n");
   assert.equal(lines[0], `> 1번째 줄 ${"내용 ".repeat(30).trim()}`);
-  assert.equal(lines[10], ">", "빈 줄은 빈 인용 줄로 남는다");
+  assert.equal(lines[10], "> \u200b", "빈 줄은 보이지 않는 문자를 둔 인용 줄로 남는다");
   assert.equal(lines[11], `> 11번째 줄 ${"내용 ".repeat(30).trim()}`);
   assert.equal(lines[lines.length - 1], "`공지`");
   // 180자에서 잘리지 않고 끝까지 내려옵니다.
@@ -278,7 +278,19 @@ test("3,500자를 넘는 본문은 말줄임표로 자르고 description 은 4,0
 test("짧은 여러 줄 본문은 빈 줄까지 모든 줄에 인용 표시가 붙는다", () => {
   const embed = noticeAlertEmbed(notice({ id: 4023, title: "줄 안내", preview: "첫 줄\n\n둘째 줄" }));
   assertEmbedLimits(embed);
-  assert.equal(embed.description, "> 첫 줄\n>\n> 둘째 줄");
+  assert.equal(embed.description, "> 첫 줄\n> \u200b\n> 둘째 줄");
+});
+
+test("빈 줄은 리터럴 > 글자 없이 보이지 않는 문자를 둔 인용 줄로 내려간다", () => {
+  const embed = noticeAlertEmbed(notice({ id: 4024, title: "빈 줄 확인", tags: ["공지"], preview: "첫 줄\n\n둘째 줄\n\n\n셋째 줄" }));
+  assertEmbedLimits(embed);
+  const lines = embed.description.split("\n");
+  // clampMultiline 이 연속 빈 줄을 한 줄로 줄입니다.
+  assert.deepEqual(lines, ["> 첫 줄", "> \u200b", "> 둘째 줄", "> \u200b", "> 셋째 줄", "`공지`"]);
+  assert.ok(lines.slice(0, -1).every((line) => line.startsWith(">")));
+  assert.ok(lines.every((line) => line !== ">"), "맨 > 만 있는 줄은 없다");
+  assert.equal(lines[lines.length - 1], "`공지`", "태그 줄은 인용 밖에 남는다");
+  assert.ok(embed.description.length <= 4096);
 });
 
 test("카페 알림 임베드 제목은 카페 글 제목만 두고 멤버 이름은 배너 문구에만 넣는다", () => {

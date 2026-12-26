@@ -107,7 +107,7 @@ function clampMultiline(text, max) {
 function quoteLines(text) {
   return text
     .split("\n")
-    .map((line) => (line ? `> ${line}` : ">"))
+    .map((line) => (line ? `> ${line}` : "> \u200b"))
     .join("\n");
 }
 
