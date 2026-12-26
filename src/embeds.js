@@ -545,9 +545,28 @@ export function helpEmbed() {
       "**/상태** — 생방·방종·휴방·일정 공지를 한 번에",
       "**/대시보드** — 봇이 지금 잘 돌고 있는지 한눈에",
       "**/제보 · /제보확인** — 버그·건의·문의를 보내고 처리 상태 확인",
-      "**문의** — 디스코드가 없으면 **stelnote@yongji.is-a.dev** · 봇 안내 https://yongji.is-a.dev/bots/ · 개인정보 https://yongji.is-a.dev/privacy/",
+      "**문의** — 디스코드가 없으면 **stelnote@yongji.is-a.dev**",
       "",
       "처음 세팅하신다면 아래 **3단계 세팅 가이드**를 눌러 순서대로 따라 해 보세요.",
+    ].join("\n"),
+    color: COLOR.notice,
+    footer: { text: DISCLAIMER },
+  };
+}
+
+/** `/도움말` 의 [🔒 개인정보 안내] 버튼 custom_id — 디스코드 안에서만 보여 줍니다. */
+export const HELP_PRIVACY_BUTTON_ID = "help:privacy";
+
+/** `/도움말` 의 [🔒 개인정보 안내] 버튼을 누르면 보이는 짧은 개인정보 요약. */
+export function helpPrivacyEmbed() {
+  return {
+    title: "🔒 개인정보 안내",
+    description: [
+      "스텔노트 알림 봇이 저장하는 정보예요.",
+      "",
+      "**저장하는 것** — 알림 설정(서버·채널 ID, 선택한 멤버·종류·멘션·무음), 설정 변경 기록, `/제보`로 보낸 내용·답변용 정보(디스코드 이름·ID)",
+      "**저장하지 않는 것** — 채팅 내용, 음성, 일반 메시지 기록, 비밀번호·결제 정보",
+      "**삭제 방법** — `/공지 해제`·`/봇 공지받기 수신:받지 않기`로 설정 즉시 삭제 · 제보 삭제·문의는 **stelnote@yongji.is-a.dev**",
     ].join("\n"),
     color: COLOR.notice,
     footer: { text: DISCLAIMER },

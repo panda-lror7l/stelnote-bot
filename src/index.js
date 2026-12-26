@@ -40,6 +40,7 @@ import { REPORT_STATUS_BUTTON_PREFIX, REPORT_STATUS_SELECT_PREFIX } from "./repo
 import { guidePage } from "./guide.js";
 import { PUBLIC_MAINTENANCE_PATH, handlePublicMaintenanceRequest } from "./maintenance.js";
 import { htmlHeaders, jsonHeaders } from "./security.js";
+import { HELP_PRIVACY_BUTTON_ID, helpPrivacyEmbed } from "./embeds.js";
 import {
   REPLY_BUTTON_PREFIX,
   REPLY_MODAL_PREFIX,
@@ -131,6 +132,10 @@ async function handleInteraction(request, env, ctx) {
     }
     if (customId.startsWith(`${REPORT_STATUS_SELECT_PREFIX}:`)) {
       return json(await reportStatusSelectResponse({ env, interaction }));
+    }
+    // /도움말 의 [🔒 개인정보 안내] 버튼 — 디스코드 안에서만 보이는 짧은 요약
+    if (customId === HELP_PRIVACY_BUTTON_ID) {
+      return json(reply({ embeds: [helpPrivacyEmbed()], ephemeral: true }));
     }
     if (customId !== REPORT_BUTTON_ID) return json(ephemeralNote());
     return json(reportModal());

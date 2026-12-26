@@ -13,11 +13,12 @@
 import { DISCLAIMER, GUIDE_URL, MEMBERS, NOTICE_MEMBERS, WEBHOOK_NAME, findMember, memberName } from "./config.js";
 import {
   API_BASE,
+  ButtonStyle,
+  ComponentType,
   createChannelWebhook,
   deferred,
   deleteWebhook,
   executeWebhook,
-  linkButtonRow,
   listChannelWebhooks,
   readCommand,
   reply,
@@ -42,6 +43,7 @@ import {
   broadcastChannelDisabledEmbed,
   broadcastChannelSetEmbed,
   errorEmbed,
+  HELP_PRIVACY_BUTTON_ID,
   helpEmbed,
   listEmbed,
   memberStatusEmbed,
@@ -375,12 +377,31 @@ function noticeCommand({ env, interaction, fetchImpl, now, guildId, sub, options
   return { response: reply({ content: "`/공지 설정 · 보기 · 해제 · 목록 · 테스트` 중에서 골라 주세요.", ephemeral: true }) };
 }
 
-/** `/도움말` — 명령어 안내와 3단계 세팅 가이드 링크 버튼. */
+/** `/도움말` — 명령어 안내와 3단계 세팅 가이드 링크 버튼, 개인정보 안내 버튼. */
 function helpCommand() {
   return {
     response: reply({
       embeds: [helpEmbed()],
-      components: [linkButtonRow({ label: "📖 3단계 세팅 가이드 열기", url: GUIDE_URL })],
+      components: [
+        {
+          type: ComponentType.ACTION_ROW,
+          components: [
+            {
+              type: ComponentType.BUTTON,
+              style: ButtonStyle.LINK,
+              label: "📖 3단계 세팅 가이드 열기",
+              url: GUIDE_URL,
+            },
+            {
+              type: ComponentType.BUTTON,
+              style: ButtonStyle.SECONDARY,
+              custom_id: HELP_PRIVACY_BUTTON_ID,
+              label: "개인정보 안내",
+              emoji: { name: "🔒" },
+            },
+          ],
+        },
+      ],
       ephemeral: true,
     }),
   };

@@ -128,6 +128,36 @@ test("대시보드의 제보 버튼은 제보 모달을 띄운다", async () => 
   assert.equal(parsed.data.components[0].components[0].custom_id, "내용");
 });
 
+test("/도움말 의 [🔒 개인정보 안내] 버튼은 디스코드 안에서만 보이는 요약을 돌려준다", async () => {
+  const body = JSON.stringify({
+    type: 3,
+    token: "t",
+    guild_id: "900",
+    data: { custom_id: "help:privacy", component_type: 2 },
+  });
+  const response = await worker.fetch(signedRequest(body), env(), makeCtx());
+  assert.equal(response.status, 200);
+  const parsed = await response.json();
+  assert.equal(parsed.type, 4, "바로 보여 주는 메시지 응답");
+  assert.equal(parsed.data.flags, 64, "ephemeral — 누른 사람에게만");
+  assert.equal(parsed.data.components, undefined, "버튼 없이 임베드만");
+  const embed = parsed.data.embeds[0];
+  assert.match(embed.title, /개인정보/);
+  assert.match(embed.description, /저장하는 것/);
+  assert.match(embed.description, /서버·채널 ID/);
+  assert.match(embed.description, /\/제보/);
+  assert.match(embed.description, /저장하지 않는 것/);
+  assert.match(embed.description, /채팅 내용/);
+  assert.match(embed.description, /비밀번호·결제 정보/);
+  assert.match(embed.description, /삭제 방법/);
+  assert.match(embed.description, /\/공지 해제/);
+  assert.match(embed.description, /stelnote@yongji\.is-a\.dev/);
+  // 외부 사이트 링크·내부 주소·비밀 이름 없음
+  assert.doesNotMatch(embed.description, /https?:\/\//);
+  assert.doesNotMatch(JSON.stringify(parsed), /workers\.dev|\/privacy\/|\/bots\//);
+  assert.doesNotMatch(embed.description, /NOTION|WEBHOOK|TOKEN|SECRET/);
+});
+
 test("모르는 상호작용 종류는 안내만 한다", async () => {
   const body = JSON.stringify({ type: 5, token: "t" });
   const response = await worker.fetch(signedRequest(body), env(), makeCtx());

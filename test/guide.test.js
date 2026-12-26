@@ -63,7 +63,7 @@ test("봇 소개 페이지에 3단계 세팅 가이드 링크가 있다", async 
   assert.match(html, /mailto:stelnote@yongji\.is-a\.dev/);
 });
 
-test("/도움말 — 명령어 안내와 [📖 3단계 세팅 가이드 열기] 링크 버튼", async () => {
+test("/도움말 — 명령어 안내와 [📖 3단계 세팅 가이드 열기] 링크 버튼·[🔒 개인정보 안내] 버튼", async () => {
   const command = COMMANDS.find((item) => item.name === "도움말");
   assert.ok(command);
   assert.equal(command.description.length <= 100, true);
@@ -79,13 +79,23 @@ test("/도움말 — 명령어 안내와 [📖 3단계 세팅 가이드 열기] 
   assert.match(embed.description, /\/공지 테스트/);
   assert.match(embed.description, /\/제보확인/);
   assert.match(embed.description, /stelnote@yongji\.is-a\.dev/);
-  assert.match(embed.description, /https:\/\/yongji\.is-a\.dev\/bots\//);
-  assert.match(embed.description, /https:\/\/yongji\.is-a\.dev\/privacy\//);
-  const button = result.response.data.components[0].components[0];
-  assert.equal(button.style, 5, "링크 버튼");
-  assert.equal(button.label, "📖 3단계 세팅 가이드 열기");
-  assert.equal(button.url, GUIDE_URL);
-  assert.match(button.url, /^https:\/\/stelnote-bot\.stelnote\.workers\.dev\/guide$/);
+  // 문의 줄에 외부 사이트 링크를 넣지 않는다 — 개인정보는 버튼으로 문서 안에서만
+  assert.doesNotMatch(embed.description, /https?:\/\//);
+  assert.doesNotMatch(embed.description, /\/bots\/|\/privacy\//);
+  const row = result.response.data.components[0];
+  assert.equal(row.type, 1, "액션 로우 한 줄");
+  assert.equal(row.components.length, 2, "링크 버튼 + 개인정보 버튼");
+  const [guideButton, privacyButton] = row.components;
+  assert.equal(guideButton.style, 5, "링크 버튼");
+  assert.equal(guideButton.label, "📖 3단계 세팅 가이드 열기");
+  assert.equal(guideButton.url, GUIDE_URL);
+  assert.match(guideButton.url, /^https:\/\/stelnote-bot\.stelnote\.workers\.dev\/guide$/);
+  assert.equal(privacyButton.type, 2);
+  assert.equal(privacyButton.style, 2, "회색 일반 버튼");
+  assert.equal(privacyButton.custom_id, "help:privacy");
+  assert.equal(privacyButton.label, "개인정보 안내");
+  assert.deepEqual(privacyButton.emoji, { name: "🔒" });
+  assert.equal(privacyButton.url, undefined);
 });
 
 test("/공지 테스트 — 설정한 알림 채널로 예시 카드를 보내고 결과를 알려 준다", async () => {
