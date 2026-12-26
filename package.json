@@ -16,6 +16,6 @@
     "node": ">=20"
   },
   "devDependencies": {
-    "wrangler": "^3.114.17"
+    "wrangler": "^4.177.0"
   }
 }
