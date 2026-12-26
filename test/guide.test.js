@@ -47,6 +47,10 @@ test("GET /guide — 모바일 3단계 세팅 가이드 페이지를 200 으로 
   // 공개 페이지에는 운영 사정을 적지 않는다
   assert.doesNotMatch(html, /한도|인증 없음|인증없음|무료 티어|KV/);
   assert.doesNotMatch(html, /콘서트/);
+  // 이메일 문의·봇 안내·개인정보 링크
+  assert.match(html, /mailto:stelnote@yongji\.is-a\.dev/);
+  assert.ok(html.includes("https://yongji.is-a.dev/bots/"));
+  assert.ok(html.includes("https://yongji.is-a.dev/privacy/"));
 });
 
 test("봇 소개 페이지에 3단계 세팅 가이드 링크가 있다", async () => {
@@ -56,6 +60,7 @@ test("봇 소개 페이지에 3단계 세팅 가이드 링크가 있다", async 
   assert.match(html, /href="\/guide"/);
   assert.match(html, /3단계 세팅 가이드/);
   assert.match(html, /\/제보확인/);
+  assert.match(html, /mailto:stelnote@yongji\.is-a\.dev/);
 });
 
 test("/도움말 — 명령어 안내와 [📖 3단계 세팅 가이드 열기] 링크 버튼", async () => {
@@ -73,6 +78,9 @@ test("/도움말 — 명령어 안내와 [📖 3단계 세팅 가이드 열기] 
   assert.match(embed.description, /\/공지 설정/);
   assert.match(embed.description, /\/공지 테스트/);
   assert.match(embed.description, /\/제보확인/);
+  assert.match(embed.description, /stelnote@yongji\.is-a\.dev/);
+  assert.match(embed.description, /https:\/\/yongji\.is-a\.dev\/bots\//);
+  assert.match(embed.description, /https:\/\/yongji\.is-a\.dev\/privacy\//);
   const button = result.response.data.components[0].components[0];
   assert.equal(button.style, 5, "링크 버튼");
   assert.equal(button.label, "📖 3단계 세팅 가이드 열기");

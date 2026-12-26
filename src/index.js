@@ -90,6 +90,7 @@ a{color:#8ab4f8}
 </div>
 <p><a href="/guide">📖 3단계 세팅 가이드 열기</a></p>
 <p><a href="${SITE_URL}">스텔 노트 열기</a> · <a href="${SOURCE_URL}">소스</a></p>
+<p><a href="https://yongji.is-a.dev/bots/">봇 안내</a> · <a href="https://yongji.is-a.dev/privacy/">개인정보</a> · <a href="mailto:stelnote@yongji.is-a.dev">stelnote@yongji.is-a.dev</a></p>
 <p><small>${DISCLAIMER}</small></p>
 <p><small>데이터: ${API_BASE}</small></p>
 </main></body></html>`,

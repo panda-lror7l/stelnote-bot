@@ -308,6 +308,9 @@ ${cmdBlock("/봇 공지받기 수신:받기")}
 <a href="/">봇 소개</a>
 <a href="${escapeHtml(SITE_URL)}" target="_blank" rel="noopener">스텔 노트</a>
 <a href="${escapeHtml(SOURCE_URL)}" target="_blank" rel="noopener">소스</a>
+<a href="https://yongji.is-a.dev/bots/" target="_blank" rel="noopener">봇 안내</a>
+<a href="https://yongji.is-a.dev/privacy/" target="_blank" rel="noopener">개인정보</a>
+<a href="mailto:stelnote@yongji.is-a.dev">stelnote@yongji.is-a.dev</a>
 </nav>
 </div>
 </footer>

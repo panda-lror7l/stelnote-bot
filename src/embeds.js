@@ -545,6 +545,7 @@ export function helpEmbed() {
       "**/상태** — 생방·방종·휴방·일정 공지를 한 번에",
       "**/대시보드** — 봇이 지금 잘 돌고 있는지 한눈에",
       "**/제보 · /제보확인** — 버그·건의·문의를 보내고 처리 상태 확인",
+      "**문의** — 디스코드가 없으면 **stelnote@yongji.is-a.dev** · 봇 안내 https://yongji.is-a.dev/bots/ · 개인정보 https://yongji.is-a.dev/privacy/",
       "",
       "처음 세팅하신다면 아래 **3단계 세팅 가이드**를 눌러 순서대로 따라 해 보세요.",
     ].join("\n"),
