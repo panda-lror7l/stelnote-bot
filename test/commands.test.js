@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { COMMANDS, normalizeMemberFilter, runCommand } from "../src/commands.js";
 import { NOTICE_MEMBERS } from "../src/config.js";
-import { jsonResponse, makeFetch, makeKV, notice, statusPayload, NOW } from "./helpers.js";
+import { jsonResponse, makeFetch, makeKV, notice, officialNotice, statusPayload, NOW } from "./helpers.js";
 
 function interactionOf({ name, sub, options = [], guildId = "900", resolved = {}, channelId = "" }) {
   return {
@@ -69,6 +69,9 @@ test("슬래시 커맨드 정의는 /공지 서브커맨드 5개·/상태·/대�
     { name: "전체 (방송 시작 + 카페 공지)", value: "all" },
     { name: "카페 공지만", value: "cafe" },
     { name: "방송 시작만", value: "live" },
+    { name: "공식 공지 (스텔라이브)", value: "official" },
+    { name: "카페 공지 + 공식 공지 (스텔라이브)", value: "cafe_official" },
+    { name: "전체 + 공식 공지 (스텔라이브)", value: "all_official" },
   ]);
   for (const command of COMMANDS) {
     assert.equal(command.description.length <= 100, true);
@@ -1119,4 +1122,126 @@ test("/공지 보기 멤버:전체 는 멤버 필터 없이 최신 공지를 보
   const payload = await result.work();
   assert.match(payload.embeds[0].title, /카페 공지/);
   assert.equal(/member=/.test(env.__fetch.calls[0].url), false);
+});
+
+// ---------- 스텔라이브 공식 공지사항 게시판 옵션 ----------
+
+function officialRoutes(rows = [officialNotice({ id: "1178342", title: "스텔라이브 에버리스 사키하네 후야 신의상 공개!" })]) {
+  return {
+    "/api/notices?scope=official": () => jsonResponse({ ok: true, scope: "official", updatedAt: "2026-12-13T13:00:00.000Z", notices: rows }),
+    ...baseRoutes,
+  };
+}
+
+test("/공지 설정 종류:공식 공지 는 official 로 저장하고 지난 공식 공지를 조용히 기록해 둔다", async () => {
+  const kv = makeKV();
+  const env = envWith(kv, officialRoutes([officialNotice({ id: "9001" }), officialNotice({ id: "9002" })]));
+  const result = await run(
+    {
+      interaction: setupInteraction([{ name: "채널", type: 7, value: "111" }, { name: "종류", type: 3, value: "official" }]),
+    },
+    env
+  );
+  const payload = await result.work();
+  assert.match(payload.embeds[0].title, /공지 알림을 걸었어요/);
+  assert.match(payload.embeds[0].description, /알림 종류: \*\*공식 공지 \(스텔라이브\)\*\*/);
+  assert.match(payload.embeds[0].description, /대상: \*\*스텔라이브 공식 공지\*\*/);
+  assert.match(payload.embeds[0].description, /스텔라이브 공식 공지사항이 올라올 때마다/);
+  const saved = await kv.get("sub:900:111", "json");
+  assert.equal(saved.types, "official");
+  // 지난 공식 공지 id 가 스냅샷과 state:official_ready 에 기록되어 한꺼번에 오지 않는다.
+  assert.ok(await kv.get("state:official_ready"));
+  const snapshot = await kv.get("snap:notices", "json");
+  assert.ok(snapshot.ids.includes("9001"));
+  assert.ok(snapshot.ids.includes("9002"));
+  assert.ok(env.__fetch.calls.some((call) => call.url.includes("/api/notices?scope=official")));
+});
+
+test("/공지 설정 종류:카페 공지 + 공식 공지·전체 + 공식 공지 를 저장하고 답장에 보여 준다", async () => {
+  for (const [value, label] of [
+    ["cafe_official", "카페 공지 + 공식 공지"],
+    ["all_official", "전체 + 공식 공지"],
+  ]) {
+    const kv = makeKV();
+    const env = envWith(kv, officialRoutes());
+    const result = await run(
+      {
+        interaction: setupInteraction([{ name: "채널", type: 7, value: "111" }, { name: "종류", type: 3, value }]),
+      },
+      env
+    );
+    const payload = await result.work();
+    assert.ok(payload.embeds[0].description.includes(`알림 종류: **${label}**`), value);
+    assert.match(payload.embeds[0].description, /스텔라이브 공식 공지/);
+    const saved = await kv.get("sub:900:111", "json");
+    assert.equal(saved.types, value);
+    assert.ok(await kv.get("state:official_ready"), "공식 공지가 포함된 종류는 지난 공식 글도 기록한다");
+  }
+});
+
+test("/공지 설정 은 공식 공지 종류를 다시 설정해도 유지하고, 공식 공지가 아닌 종류는 scope=official 을 부르지 않는다", async () => {
+  const kv = makeKV();
+  const env = envWith(kv, officialRoutes());
+  await (
+    await run(
+      { interaction: setupInteraction([{ name: "채널", type: 7, value: "111" }, { name: "종류", type: 3, value: "all_official" }]) },
+      env
+    )
+  ).work();
+  assert.equal((await kv.get("sub:900:111", "json")).types, "all_official");
+  const kept = await (
+    await run({ interaction: setupInteraction([{ name: "채널", type: 7, value: "111" }, { name: "무음", type: 3, value: "cafe" }]) }, env)
+  ).work();
+  assert.ok(kept.embeds[0].description.includes("알림 종류: **전체 + 공식 공지**"));
+  assert.equal((await kv.get("sub:900:111", "json")).types, "all_official");
+
+  const plainKv = makeKV();
+  const plainEnv = envWith(plainKv, officialRoutes());
+  await (
+    await run({ interaction: setupInteraction([{ name: "채널", type: 7, value: "111" }, { name: "종류", type: 3, value: "cafe" }]) }, plainEnv)
+  ).work();
+  assert.equal(plainEnv.__fetch.calls.some((call) => call.url.includes("scope=official")), false);
+  assert.equal(await plainKv.get("state:official_ready"), null);
+});
+
+test("/공지 보기 공식:true 는 scope=official 로 스텔라이브 공식 공지사항을 보여 준다", async () => {
+  const kv = makeKV();
+  const env = envWith(kv, officialRoutes([officialNotice({ id: "1178342", title: "신의상 공개", preview: "12월 30일 공개" })]));
+  const result = await run(
+    { interaction: interactionOf({ name: "공지", sub: "보기", options: [{ name: "공식", type: 5, value: true }] }) },
+    env
+  );
+  const payload = await result.work();
+  assert.equal(payload.embeds[0].title, "📋 카페 공지 · 스텔라이브 공식 공지");
+  assert.match(payload.embeds[0].description, /신의상 공개/);
+  assert.match(env.__fetch.calls[0].url, /\/api\/notices\?scope=official/);
+  assert.match(env.__fetch.calls[0].url, /limit=10/);
+});
+
+test("/공지 보기 공식:true 중요만:true 는 scope=official·type=important 로 부른다", async () => {
+  const kv = makeKV();
+  const env = envWith(kv, officialRoutes([officialNotice({ id: "1177174", title: "콘서트 다시보기", tags: ["공지"] })]));
+  const result = await run(
+    {
+      interaction: interactionOf({
+        name: "공지",
+        sub: "보기",
+        options: [{ name: "공식", type: 5, value: true }, { name: "중요만", type: 5, value: true }],
+      }),
+    },
+    env
+  );
+  const payload = await result.work();
+  assert.match(payload.embeds[0].description, /콘서트 다시보기/);
+  assert.match(env.__fetch.calls[0].url, /scope=official/);
+  assert.match(env.__fetch.calls[0].url, /type=important/);
+});
+
+test("슬래시 커맨드 정의 — /공지 보기 에 공식 옵션이 있다", () => {
+  const noticeCommand = COMMANDS.find((command) => command.name === "공지");
+  const view = noticeCommand.options.find((option) => option.type === 1 && option.name === "보기");
+  const official = view.options.find((option) => option.name === "공식");
+  assert.ok(official);
+  assert.equal(official.type, 5);
+  assert.equal(official.required, false);
 });

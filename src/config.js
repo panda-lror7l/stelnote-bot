@@ -70,3 +70,15 @@ export function memberColor(id, fallback = 0x8b95a1) {
 
 // 카페 게시판이 있는 멤버만 공지 알림 대상입니다(설립자 강지는 게시판이 없어 빠집니다).
 export const NOTICE_MEMBERS = MEMBERS.filter((member) => member.cafe);
+
+// 스텔라이브 공식 공지사항 게시판(menuId 130) — 멤버 개인 게시판 밖의 운영진 공지입니다.
+// 스텔노트 API `/api/notices?scope=official` 이 `source: "official"`, `memberId: "official"` 로 내려 줍니다.
+export const OFFICIAL_BOARD_ID = "official";
+export const OFFICIAL_BOARD_NAME = "스텔라이브 공식 공지";
+export const OFFICIAL_BOARD_MENU_ID = 130;
+
+/** 공식 공지사항 게시판 글인지. */
+export function isOfficialNotice(notice) {
+  if (!notice) return false;
+  return notice.source === "official" || String(notice.memberId || "").trim().toLowerCase() === OFFICIAL_BOARD_ID;
+}

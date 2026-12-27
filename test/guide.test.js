@@ -41,6 +41,8 @@ test("GET /guide — 모바일 3단계 세팅 가이드 페이지를 200 으로 
   for (const label of ["채널", "멤버", "종류", "중요만", "멘션", "무음"]) {
     assert.ok(html.includes(`<code>${label}</code>`), `옵션 ${label}`);
   }
+  assert.match(html, /공식 공지 \(스텔라이브\)/);
+  assert.match(html, /스텔라이브 공식 공지사항 게시판/);
   for (const cmd of ["/상태", "/공지 보기", "/대시보드", "/제보", "/제보확인", "/도움말", "/공지 목록"]) {
     assert.ok(html.includes(`<code>${cmd}</code>`), `명령어 ${cmd}`);
   }
@@ -61,6 +63,7 @@ test("봇 소개 페이지에 3단계 세팅 가이드 링크가 있다", async 
   assert.match(html, /3단계 세팅 가이드/);
   assert.match(html, /\/제보확인/);
   assert.match(html, /mailto:stelnote@yongji\.is-a\.dev/);
+  assert.match(html, /공식 공지/);
 });
 
 test("/도움말 — 명령어 안내와 [📖 3단계 세팅 가이드 열기] 링크 버튼·[🔒 개인정보 안내] 버튼", async () => {

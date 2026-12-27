@@ -44,3 +44,15 @@ export async function getNotices(env, { member, limit = 20, type, keyword } = {}
   if (!data || !Array.isArray(data.notices)) throw new Error("notices payload 없음");
   return data;
 }
+
+/** 스텔라이브 공식 공지사항 게시판(menuId 130)만. 멤버 게시판과 따로 불러옵니다. */
+export async function getOfficialNotices(env, { limit = 20, type, keyword } = {}, options = {}) {
+  const query = new URLSearchParams();
+  query.set("scope", "official");
+  if (type) query.set("type", type);
+  if (keyword) query.set("keyword", keyword);
+  query.set("limit", String(limit));
+  const data = await requestJson(env, `/api/notices?${query.toString()}`, options);
+  if (!data || !Array.isArray(data.notices)) throw new Error("notices payload 없음");
+  return data;
+}

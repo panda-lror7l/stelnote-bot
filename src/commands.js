@@ -2,7 +2,7 @@
 //   /상태 [멤버]                        생방송·방종·휴방·일정 공지
 //   /대시보드                          봇이 지금 잘 돌고 있는지 한 장으로
 //   /공지 설정 채널 [멤버] [중요만] [종류] [멘션] [역할] [무음]  이 채널로 새 카페 글·방송 시작 알림
-//   /공지 보기 [멤버] [중요만]          최신 공지 바로 보기
+//   /공지 보기 [멤버] [중요만] [공식]       최신 공지 바로 보기 (공식:true 면 스텔라이브 공지사항 게시판)
 //   /공지 해제 채널                    알림 끄기
 //   /공지 목록                         이 서버에 걸린 알림
 //   /제보 [내용] [유형]                 버그·건의·문의를 운영자에게
@@ -23,7 +23,7 @@ import {
   readCommand,
   reply,
 } from "./discord.js";
-import { getNotices, getStatus } from "./api.js";
+import { getNotices, getOfficialNotices, getStatus } from "./api.js";
 import {
   ALERT_TYPES,
   MENTION_TYPES,
@@ -31,6 +31,7 @@ import {
   deleteSubscription,
   getBroadcastChannel,
   getSubscription,
+  includesOfficialNotices,
   listGuildSubscriptions,
   normalizeSilent,
   normalizeTypes,
@@ -53,7 +54,7 @@ import {
   setupEmbed,
   statusEmbed,
 } from "./embeds.js";
-import { ensureSnapshot, withSilent } from "./watch.js";
+import { ensureSnapshot, seedOfficialNotices, withSilent } from "./watch.js";
 import { collectHealth, dashboardPayload } from "./dashboard.js";
 import { REPORT_CHOICES, REPORT_BODY_MAX, REPORT_BODY_MIN, reportCommand, reportStatusAdminCommand, reportStatusCommand } from "./report.js";
 import { replyCommand } from "./reply.js";
@@ -199,6 +200,12 @@ export const COMMANDS = [
             type: 5,
             name: "중요만",
             description: "휴방·시간변경처럼 제목에 표시가 붙은 글만",
+            required: false,
+          },
+          {
+            type: 5,
+            name: "공식",
+            description: "스텔라이브 공식 공지사항 게시판 글 보기 (멤버 선택은 무시)",
             required: false,
           },
         ],
@@ -632,6 +639,10 @@ function setupNotice({ env, kv, interaction, fetchImpl, now, guildId, options, r
 
         // 첫 구독이면 지금 글들을 '이미 본 것'으로 적어 두어 지난 글이 몰려가지 않게 합니다.
         await ensureSnapshot(env, { fetchImpl, now });
+        // 공식 공지사항 옵션을 켰으면 지금 있는 공식 공지들도 '이미 본 것'으로 적어 둡니다.
+        if (includesOfficialNotices(types)) {
+          await seedOfficialNotices(env, { fetchImpl, now });
+        }
 
         // /서버현황 2페이지 기록 — 설정했다는 사실만 남깁니다(웹훅 주소·토큰은 넣지 않습니다).
         const channelName = channel && channel.name ? String(channel.name) : "";
@@ -640,6 +651,9 @@ function setupNotice({ env, kv, interaction, fetchImpl, now, guildId, options, r
         if (memberId) detailParts.push(memberName(memberId));
         if (types === "cafe") detailParts.push("카페 공지만");
         else if (types === "live") detailParts.push("방송 시작만");
+        else if (types === "official") detailParts.push("공식 공지만");
+        else if (types === "cafe_official") detailParts.push("카페+공식 공지");
+        else if (types === "all_official") detailParts.push("전체+공식 공지");
         if (importantOnly) detailParts.push("중요만");
         if (silent === "cafe") detailParts.push("카페 무음");
         else if (silent === "all") detailParts.push("전체 무음");
@@ -952,18 +966,25 @@ function disableBroadcastChannel({ env, kv, interaction, fetchImpl, now, guildId
 function viewNotices({ env, kv, fetchImpl, now, guildId, interaction, options }) {
   const memberId = normalizeMemberFilter(options["멤버"]);
   const importantOnly = Boolean(options["중요만"]);
-  const label = memberId ? memberName(memberId) : importantOnly ? "중요만" : "";
+  const officialOnly = Boolean(options["공식"]);
+  const label = officialOnly ? "스텔라이브 공식 공지" : memberId ? memberName(memberId) : importantOnly ? "중요만" : "";
   const channelId = interaction && interaction.channel_id ? String(interaction.channel_id) : "";
 
   return {
     response: deferred(),
     work: async () => {
       try {
-        const data = await getNotices(
-          env,
-          { member: memberId || undefined, limit: 10, type: importantOnly ? "important" : undefined },
-          { fetchImpl }
-        );
+        const data = officialOnly
+          ? await getOfficialNotices(
+              env,
+              { limit: 10, type: importantOnly ? "important" : undefined },
+              { fetchImpl }
+            )
+          : await getNotices(
+              env,
+              { member: memberId || undefined, limit: 10, type: importantOnly ? "important" : undefined },
+              { fetchImpl }
+            );
         let silent = "off";
         if (guildId && channelId) {
           const subscription = await getSubscription(kv, guildId, channelId).catch(() => null);

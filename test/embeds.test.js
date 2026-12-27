@@ -14,7 +14,7 @@ import {
 import { clampLines, durationText, elapsedText, kstShort, timeAgo, truncate } from "../src/format.js";
 import { mergeSeenIds } from "../src/store.js";
 import { MEMBERS, memberEmoji } from "../src/config.js";
-import { NOW, notice, statusPayload } from "./helpers.js";
+import { NOW, notice, officialNotice, statusPayload } from "./helpers.js";
 
 const LIMITS = { title: 256, description: 4096, fieldValue: 1024, authorName: 256, footerText: 2048 };
 
@@ -561,4 +561,97 @@ test("/공지 보기 임베드는 무음 배지를 footer 에만 붙인다", () 
   assert.equal(empty.footer.text, "🔇 카페 무음 · 스텔노트 팬 도구");
   const emptyPlain = noticesEmbed({ notices: [] }, { now: NOW });
   assert.equal(emptyPlain.footer.text, "스텔노트 · 비공식 팬 도구");
+});
+
+// ---------- 스텔라이브 공식 공지사항 게시판 ----------
+
+test("공식 공지 알림은 📢 스텔라이브 공식 공지 배너로 오고 방송 시각·휴방 배지를 붙이지 않는다", () => {
+  const withTime = officialNotice({
+    id: "o1178342",
+    title: "스텔라이브 에버리스 사키하네 후야 신의상 공개!",
+    tags: ["공지"],
+    preview: "안녕하세요!\n\n12월 30일 오후 6시 공개\n\n둘째 문단",
+    broadcastTime: "18:00",
+    dayOff: false,
+  });
+  assert.equal(noticeAlertContent(withTime), "📢 스텔라이브 공식 공지");
+  assert.doesNotMatch(noticeAlertContent(withTime), /⏰|😴|18:00|방송/);
+
+  const embed = noticeAlertEmbed(withTime);
+  assertEmbedLimits(embed);
+  assert.equal(embed.title, "스텔라이브 에버리스 사키하네 후야 신의상 공개!");
+  assert.equal(embed.url, "https://cafe.naver.com/tteokbokk1/o1178342");
+  assert.equal(embed.footer.text, "스텔노트 · 비공식");
+  assert.equal(embed.color, 0x5865f2);
+  assert.equal(embed.author, undefined);
+  assert.equal(embed.timestamp, undefined);
+  assert.equal(embed.description, "> 안녕하세요!\n> \u200b\n> 12월 30일 오후 6시 공개\n> \u200b\n> 둘째 문단\n`공지`");
+  assert.doesNotMatch(embed.description, /⏰|😴|📅/);
+
+  // 휴방·결방 태그가 있어도 공식 공지는 휴방 배지를 달지 않는다.
+  const dayOff = officialNotice({ id: "o2", title: "연말 휴방 안내", tags: ["휴방"], dayOff: true, dayOffLabel: "오늘 휴방" });
+  assert.equal(noticeAlertContent(dayOff), "📢 스텔라이브 공식 공지");
+  assert.doesNotMatch(noticeAlertContent(dayOff), /😴|휴방/);
+});
+
+test("회원 전용 공식 공지에는 잠금 안내만 보여 주고 StelLight 일정 힌트는 붙이지 않는다", () => {
+  const locked = officialNotice({
+    id: "o3",
+    title: "회원 전용 공지",
+    preview: null,
+    previewLocked: true,
+    scheduleHint: "18:00 · 방송 예정",
+    broadcastTime: "18:00",
+  });
+  const embed = noticeAlertEmbed(locked);
+  assertEmbedLimits(embed);
+  assert.match(embed.description, /^> 🔒 회원 전용 글이라 본문 미리보기를 불러올 수 없어요\./);
+  assert.doesNotMatch(embed.description, /📅|오늘 일정|18:00/);
+});
+
+test("/공지 보기 공식 목록에는 공식 공지 제목과 스텔라이브 이름이 붙고 일정 힌트는 빼요", () => {
+  const payload = {
+    updatedAt: "2026-12-13T13:00:00.000Z",
+    notices: [
+      officialNotice({ id: "o1", title: "신의상 공개", preview: "12월 30일 공개", minutesAgo: 10 }),
+      officialNotice({ id: "o2", title: "콘서트 다시보기", preview: null, previewLocked: true, scheduleHint: "18:00 일정", minutesAgo: 20 }),
+    ],
+  };
+  const embed = noticesEmbed(payload, { now: NOW, label: "스텔라이브 공식 공지" });
+  assertEmbedLimits(embed);
+  assert.equal(embed.title, "📋 카페 공지 · 스텔라이브 공식 공지");
+  assert.match(embed.description, /신의상 공개/);
+  assert.match(embed.description, /스텔라이브/);
+  assert.doesNotMatch(embed.description, /📅/);
+});
+
+test("설정 임베드는 공식 공지 종류(공식 공지·카페+공식·전체+공식)를 분명히 보여 준다", () => {
+  const official = setupEmbed({ channelId: "111", memberId: null, importantOnly: false, types: "official" });
+  assert.match(official.description, /스텔라이브 공식 공지사항이 올라올 때마다/);
+  assert.match(official.description, /• 대상: \*\*스텔라이브 공식 공지\*\*/);
+  assert.match(official.description, /알림 종류: \*\*공식 공지 \(스텔라이브\)\*\*/);
+  assert.match(official.description, /• 범위: \*\*모든 새 글\*\*/);
+  assertEmbedLimits(official);
+
+  const cafeOfficial = setupEmbed({ channelId: "111", memberId: "tabi", importantOnly: false, types: "cafe_official" });
+  assert.match(cafeOfficial.description, /새 카페 글과 스텔라이브 공식 공지사항/);
+  assert.match(cafeOfficial.description, /• 대상: \*\*아라하시 타비\*\* \+ \*\*스텔라이브 공식 공지\*\*/);
+  assert.match(cafeOfficial.description, /알림 종류: \*\*카페 공지 \+ 공식 공지\*\*/);
+
+  const allOfficial = setupEmbed({ channelId: "111", memberId: null, importantOnly: false, types: "all_official" });
+  assert.match(allOfficial.description, /새 카페 글·스텔라이브 공식 공지사항·치지직 방송 시작/);
+  assert.match(allOfficial.description, /• 대상: \*\*전체 14명\*\* \+ \*\*스텔라이브 공식 공지\*\*/);
+  assert.match(allOfficial.description, /알림 종류: \*\*전체 \+ 공식 공지\*\*/);
+});
+
+test("목록 임베드는 공식 공지 구독을 스텔라이브 공식 공지·공식 공지 조합으로 보여 준다", () => {
+  const list = listEmbed([
+    { channelId: "111", memberId: null, importantOnly: false, types: "official" },
+    { channelId: "222", memberId: null, importantOnly: false, types: "cafe_official" },
+    { channelId: "333", memberId: "tabi", importantOnly: false, types: "all_official" },
+  ]);
+  const lines = list.description.split("\n");
+  assert.equal(lines.find((line) => line.includes("<#111>")), "• <#111> — 스텔라이브 공식 공지");
+  assert.equal(lines.find((line) => line.includes("<#222>")), "• <#222> — 전체 멤버 · 카페 공지 + 공식 공지");
+  assert.equal(lines.find((line) => line.includes("<#333>")), "• <#333> — 아라하시 타비 · 전체 + 공식 공지");
 });

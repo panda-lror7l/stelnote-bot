@@ -5,10 +5,12 @@ import {
   findLiveStarts,
   findNewNotices,
   matchesSubscription,
+  needsTimeFollowUp,
   runWatch,
+  seedOfficialNotices,
   withSilent,
 } from "../src/watch.js";
-import { jsonResponse, makeFetch, makeKV, notice, statusPayload, withCounters, NOW } from "./helpers.js";
+import { jsonResponse, makeFetch, makeKV, notice, officialNotice, statusPayload, withCounters, NOW } from "./helpers.js";
 
 function sub(overrides = {}) {
   return {
@@ -819,4 +821,226 @@ test("withSilent 는 카페·생방 종류에 맞게 flags 4096 을 붙인다", 
   assert.equal(withSilent(base, { silent: "all" }, "cafe").flags, 4096);
   assert.equal(withSilent(base, { silent: "all" }, "live").flags, 4096);
   assert.equal(withSilent({ ...base, flags: 4 }, { silent: "all" }, "cafe").flags, 4 | 4096);
+});
+
+// ---------- 스텔라이브 공식 공지사항 게시판(scope=official) ----------
+
+const officialFetch = (rows) => () => jsonResponse({ ok: true, scope: "official", notices: rows });
+
+function officialSub(subscription) {
+  return makeKV({
+    "sub:900:111": JSON.stringify(subscription),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["m1001"] }),
+    "snap:live": JSON.stringify({ live: {} }),
+    "state:official_ready": "2026-12-13T11:00:00.000Z",
+  });
+}
+
+test("공식 공지 구독 규칙 — official·cafe_official·all_official 만 공식 공지를 받는다", () => {
+  const official = officialNotice({ id: "o1" });
+  const member = notice({ id: "m1", memberId: "tabi" });
+  assert.equal(matchesSubscription(sub(), official), false, "예전 전체 구독은 공식 공지를 받지 않는다");
+  assert.equal(matchesSubscription(sub({ types: "all" }), official), false);
+  assert.equal(matchesSubscription(sub({ types: "cafe" }), official), false);
+  assert.equal(matchesSubscription(sub({ types: "live" }), official), false);
+  assert.equal(matchesSubscription(sub({ types: "official" }), official), true);
+  assert.equal(matchesSubscription(sub({ types: "cafe_official" }), official), true);
+  assert.equal(matchesSubscription(sub({ types: "all_official" }), official), true);
+
+  // 공식 공지만으로 설정하면 멤버 글·생방 시작은 받지 않는다.
+  assert.equal(matchesSubscription(sub({ types: "official" }), member), false);
+  assert.equal(matchesSubscription(sub({ types: "official", memberId: "tabi" }), official), true, "멤버 필터는 공식 공지에 걸지 않는다");
+  assert.equal(matchesSubscription(sub({ types: "official", importantOnly: true }), official), false);
+  assert.equal(matchesSubscription(sub({ types: "official", importantOnly: true }), officialNotice({ id: "o2", tags: ["공지"] })), true);
+  // 카페+공식 공지·전체+공식 공지는 멤버 글도 받고, official 은 멤버 글을 받지 않는다.
+  assert.equal(matchesSubscription(sub({ types: "cafe_official" }), member), true);
+  assert.equal(matchesSubscription(sub({ types: "all_official" }), member), true);
+  assert.equal(matchesSubscription(sub({ types: "all_official", memberId: "hina" }), member), false);
+  // 생방 시작 알림: all·live·all_official 만 받는다.
+  assert.equal(allowsLiveAlert(sub({ types: "all" })), true);
+  assert.equal(allowsLiveAlert(sub({ types: "live" })), true);
+  assert.equal(allowsLiveAlert(sub({ types: "all_official" })), true);
+  assert.equal(allowsLiveAlert(sub({ types: "cafe" })), false);
+  assert.equal(allowsLiveAlert(sub({ types: "official" })), false);
+  assert.equal(allowsLiveAlert(sub({ types: "cafe_official" })), false);
+});
+
+test("공식 공지 옵션을 켠 구독에만 공식 공지가 가고, 공식 배지·비공식 footer 로 온다", async () => {
+  const kv = makeKV({
+    "subs:all": JSON.stringify({
+      subscriptions: [
+        sub({ channelId: "111", webhookId: "wh1", webhookToken: "tok1", types: "all" }),
+        sub({ channelId: "222", webhookId: "wh2", webhookToken: "tok2", types: "official" }),
+        sub({ channelId: "333", webhookId: "wh3", webhookToken: "tok3", types: "cafe_official" }),
+        sub({ channelId: "444", webhookId: "wh4", webhookToken: "tok4", types: "all_official" }),
+      ],
+    }),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["m1001"] }),
+    "snap:live": JSON.stringify({ live: {} }),
+    "state:official_ready": "2026-12-13T11:00:00.000Z",
+  });
+  const official = officialNotice({
+    id: "o1178342",
+    title: "스텔라이브 에버리스 사키하네 후야 신의상 공개!",
+    tags: ["공지"],
+    preview: "안녕하세요!\n\n12월 30일 오후 6시 공개",
+    broadcastTime: "18:00",
+    dayOff: false,
+  });
+  const env = envWith(kv, {
+    "/api/notices?scope=official": officialFetch([official]),
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: "m1002", memberId: "tabi", title: "저녁 9시 방송" }), notice({ id: "m1001" })] }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+  const deliver = recorder();
+
+  const result = await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+  // 멤버 글: 111(all) · 333(cafe_official) · 444(all_official) = 3건, 공식 글: 222(official) · 333 · 444 = 3건
+  assert.equal(result.notices, 6);
+  const byChannel = (channelId) => deliver.sent.filter((row) => row.channelId === channelId).map((row) => row.payload);
+  assert.equal(byChannel("111").length, 1, "예전 전체 구독은 공식 공지를 받지 않는다");
+  assert.equal(byChannel("111")[0].content, "🧭 아라하시 타비 · ⏰ 21:00 방송");
+  assert.equal(byChannel("222").length, 1);
+  assert.equal(byChannel("333").length, 2);
+  assert.equal(byChannel("444").length, 2);
+
+  const officialPayload = byChannel("222")[0];
+  assert.equal(officialPayload.content, "📢 스텔라이브 공식 공지");
+  assert.doesNotMatch(officialPayload.content, /⏰|😴|방송"|18:00/);
+  assert.equal(officialPayload.embeds[0].title, "스텔라이브 에버리스 사키하네 후야 신의상 공개!");
+  assert.equal(officialPayload.embeds[0].footer.text, "스텔노트 · 비공식");
+  assert.match(officialPayload.embeds[0].description, /^> 안녕하세요!\n> \u200b\n> 12월 30일 오후 6시 공개/);
+  assert.doesNotMatch(officialPayload.embeds[0].description, /⏰|📅/);
+  assert.equal(officialPayload.embeds[0].color, 0x5865f2);
+
+  // 공식 공지는 방송 시각 대기(pending)에 넣지 않는다.
+  assert.equal(await kv.get("state:pending_time"), null);
+  const snapshot = await kv.get("snap:notices", "json");
+  assert.ok(snapshot.ids.includes("o1178342"));
+
+  // 두 번째 실행에서는 같은 공식 공지를 다시 보내지 않는다.
+  const repeat = await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver: recorder() });
+  assert.equal(repeat.notices, 0);
+});
+
+test("공식 공지를 고른 구독이 없으면 scope=official 을 부르지 않는다", async () => {
+  const kv = makeKV({
+    "sub:900:111": JSON.stringify(sub()),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["1001"] }),
+    "snap:live": JSON.stringify({ live: {} }),
+  });
+  const env = envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: 1002, memberId: "tabi" }), notice({ id: 1001 })] }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+  const deliver = recorder();
+  const result = await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+  assert.equal(result.notices, 1);
+  assert.equal(deliver.sent.length, 1);
+  assert.equal(env.__fetch.calls.some((call) => call.url.includes("scope=official")), false);
+  assert.equal(await kv.get("state:official_ready"), null);
+});
+
+test("공식 공지 옵션을 처음 켜면 지난 공식 공지를 조용히 기록만 하고 새 글부터 알린다", async () => {
+  const kv = makeKV({
+    "subs:all": JSON.stringify({ subscriptions: [sub({ types: "official" })] }),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["m1001"] }),
+    "snap:live": JSON.stringify({ live: {} }),
+  });
+  const oldPosts = [officialNotice({ id: "o-old1", minutesAgo: 30 }), officialNotice({ id: "o-old2", minutesAgo: 90 })];
+  const env = envWith(kv, {
+    "/api/notices?scope=official": officialFetch(oldPosts),
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: "m1001" })] }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+  const deliver = recorder();
+  const first = await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+  assert.equal(deliver.sent.length, 0, "옵션을 켜자마자 지난 공식 공지가 몰려오지 않는다");
+  assert.equal(first.notices, 0);
+  assert.ok(await kv.get("state:official_ready"));
+  const seeded = await kv.get("snap:notices", "json");
+  assert.ok(seeded.ids.includes("o-old1"));
+  assert.ok(seeded.ids.includes("o-old2"));
+
+  // 다음 크론에 새 공식 공지가 올라오면 한 번만 보낸다.
+  const envNext = envWith(kv, {
+    "/api/notices?scope=official": officialFetch([officialNotice({ id: "o-new", minutesAgo: 2 }), ...oldPosts]),
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: "m1001" })] }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+  const deliver2 = recorder();
+  const second = await runWatch({ env: envNext, fetchImpl: envNext.__fetch, now: NOW, deliver: deliver2 });
+  assert.equal(second.notices, 1);
+  assert.equal(deliver2.sent.length, 1);
+  assert.match(deliver2.sent[0].payload.embeds[0].url, /o-new/);
+  const third = await runWatch({ env: envNext, fetchImpl: envNext.__fetch, now: NOW + 60000, deliver: recorder() });
+  assert.equal(third.notices, 0);
+});
+
+test("회원 전용 공식 공지도 시각 대기(PATCH)에 넣지 않는다", async () => {
+  const locked = officialNotice({
+    id: "o-locked",
+    title: "회원 전용 공식 공지",
+    preview: null,
+    previewLocked: true,
+    scheduleHint: null,
+    broadcastTime: "18:00",
+  });
+  const kv = officialSub(sub({ types: "official" }));
+  kv.map.set("snap:notices", JSON.stringify({ ids: ["m1001"] }));
+  const env = envWith(kv, {
+    "/api/notices?scope=official": officialFetch([locked]),
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: "m1001" })] }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+  const sent = [];
+  const deliver = async ({ subscription, payload }) => {
+    sent.push({ channelId: subscription.channelId, payload });
+    return { ok: true, status: 200, messageId: "msg-o-locked" };
+  };
+  const result = await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+  assert.equal(result.notices, 1);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].payload.content, "📢 스텔라이브 공식 공지");
+  assert.match(sent[0].payload.embeds[0].description, /🔒 회원 전용 글/);
+  assert.doesNotMatch(sent[0].payload.embeds[0].description, /📅|18:00/);
+  assert.equal(await kv.get("state:pending_time"), null, "공식 공지는 시각 대기 목록에 들어가지 않는다");
+  assert.equal(needsTimeFollowUp(locked), false);
+  assert.equal(needsTimeFollowUp(notice({ id: "m-locked", preview: null, previewLocked: true })), true, "멤버 글 대기 규칙은 그대로");
+});
+
+test("공식 공지를 처음 켤 때는 setup 단계에서 seedOfficialNotices 로 지난 글을 기록하고, 같은 일을 두 번 하지 않는다", async () => {
+  const kv = makeKV({
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["m1001"] }),
+  });
+  const env = envWith(kv, {
+    "/api/notices?scope=official": officialFetch([officialNotice({ id: "o1" }), officialNotice({ id: "o2" })]),
+  });
+  assert.equal(await seedOfficialNotices(env, { fetchImpl: env.__fetch, now: NOW }), true);
+  const snapshot = await kv.get("snap:notices", "json");
+  assert.deepEqual(snapshot.ids, ["m1001", "o1", "o2"]);
+  assert.ok(await kv.get("state:official_ready"));
+  const callsAfterFirst = env.__fetch.calls.length;
+  assert.equal(await seedOfficialNotices(env, { fetchImpl: env.__fetch, now: NOW }), false);
+  assert.equal(env.__fetch.calls.length, callsAfterFirst, "이미 기록했으면 다시 부르지 않는다");
+});
+
+test("공식 공지 API 가 실패해도 멤버 공지 알림은 그대로 간다", async () => {
+  const kv = officialSub(sub({ types: "all_official" }));
+  kv.map.set("snap:notices", JSON.stringify({ ids: ["1001"] }));
+  const env = envWith(kv, {
+    "/api/notices?scope=official": () => jsonResponse({ message: "down" }, 500),
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: 1002, memberId: "tabi" }), notice({ id: 1001 })] }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+  const deliver = recorder();
+  const result = await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
+  assert.equal(result.notices, 1);
+  assert.equal(deliver.sent.length, 1);
+  assert.equal(deliver.sent[0].payload.content, "🧭 아라하시 타비 · 새 공지");
 });

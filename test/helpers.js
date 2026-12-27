@@ -127,6 +127,27 @@ export function notice({ id, memberId = "tabi", memberName = "아라하시 타�
   return payload;
 }
 
+export function officialNotice({
+  id,
+  title = "공식 공지",
+  tags = [],
+  minutesAgo = 5,
+  preview,
+  previewLocked = false,
+  scheduleHint,
+  broadcastTime,
+  dayOff,
+  dayOffLabel,
+  now = Date.parse("2026-12-13T13:00:00.000Z"),
+} = {}) {
+  return {
+    ...notice({ id, memberId: "official", memberName: "스텔라이브", title, tags, minutesAgo, preview, previewLocked, scheduleHint, broadcastTime, dayOff, dayOffLabel, now }),
+    source: "official",
+    menuId: 130,
+    menuName: "공지사항",
+  };
+}
+
 export function statusPayload({ live = [], ended = [], dayOff = [], schedule = [], standby = [], notice } = {}) {
   const rows = [];
   for (const row of live) {

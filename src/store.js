@@ -6,6 +6,7 @@
 //   state:ready                첫 스냅샷을 찍었는지
 //   state:last_watch           크론이 마지막으로 확인한 시각(10분에 한 번만 씁니다)
 //   state:pending_time         회원 전용 공지 중 방송 시각을 기다리는 웹훅 메시지 목록(10분 뒤 정리)
+//   state:official_ready       공식 공지사항 게시판 글을 처음 '이미 본 것'으로 적어 뒀는지
 // KV 무료 한도(하루 쓰기 1,000회, 목록 조회 1,000회)를 아끼려고 스냅샷은 바뀔 때만,
 // 구독 목록은 색인 한 번 읽기로 가져옵니다.
 
@@ -16,17 +17,45 @@ export const KEY = {
   subs: "subs:all",
   lastWatch: "state:last_watch",
   pendingTimes: "state:pending_time",
+  officialReady: "state:official_ready",
 };
 
 const SUB_PREFIX = "sub:";
 const MAX_SEEN_IDS = 300;
 
-// 알림 종류: all = 방송 시작 + 카페 공지, cafe = 카페 공지만, live = 방송 시작만
-export const ALERT_TYPES = ["all", "cafe", "live"];
+// 알림 종류: all = 방송 시작 + 카페 공지, cafe = 카페 공지만, live = 방송 시작만,
+// official = 스텔라이브 공식 공지사항 게시판만, cafe_official = 카페 공지 + 공식 공지, all_official = 전체 + 공식 공지
+// 예전 구독처럼 값이 없거나 모르는 값이면 'all' 이고, 'all' 은 공식 공지를 받지 않습니다(공식 공지는 직접 고를 때만).
+export const ALERT_TYPES = ["all", "cafe", "live", "official", "cafe_official", "all_official"];
 
-/** 알림 종류를 'all' | 'cafe' | 'live' 로 다듬습니다. 예전 구독처럼 값이 없으면 'all'. */
+export const ALERT_TYPE_FLAGS = {
+  all: { cafe: true, live: true, official: false },
+  cafe: { cafe: true, live: false, official: false },
+  live: { cafe: false, live: true, official: false },
+  official: { cafe: false, live: false, official: true },
+  cafe_official: { cafe: true, live: false, official: true },
+  all_official: { cafe: true, live: true, official: true },
+};
+
+/** 알림 종류를 정해진 값으로 다듬습니다. 예전 구독처럼 값이 없으면 'all'. */
 export function normalizeTypes(value) {
-  return value === "cafe" || value === "live" ? value : "all";
+  const text = String(value == null ? "" : value).trim().toLowerCase();
+  return ALERT_TYPE_FLAGS[text] ? text : "all";
+}
+
+/** 이 알림 종류가 멤버 카페 글(카페 공지)을 받는지. */
+export function includesCafeNotices(types) {
+  return ALERT_TYPE_FLAGS[normalizeTypes(types)].cafe;
+}
+
+/** 이 알림 종류가 치지직 생방 시작 알림을 받는지. */
+export function includesLiveAlerts(types) {
+  return ALERT_TYPE_FLAGS[normalizeTypes(types)].live;
+}
+
+/** 이 알림 종류가 스텔라이브 공식 공지사항 게시판 글을 받는지. */
+export function includesOfficialNotices(types) {
+  return ALERT_TYPE_FLAGS[normalizeTypes(types)].official;
 }
 
 // 무음 설정: off = 알림 울림(기본), cafe = 카페 공지만 무음, all = 카페·생방 모두 무음

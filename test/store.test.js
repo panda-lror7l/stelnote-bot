@@ -6,6 +6,9 @@ import {
   SILENT_MODES,
   countSubscriptions,
   deleteSubscription,
+  includesCafeNotices,
+  includesLiveAlerts,
+  includesOfficialNotices,
   listAllSubscriptions,
   listGuildSubscriptions,
   normalizeSilent,
@@ -117,10 +120,13 @@ test("없는 구독을 지워도 색인을 다시 쓰지 않는다", async () =>
 });
 
 test("saveSubscription 은 알림 종류(types)를 저장하고, 없거나 잘못된 값은 all 로 채운다", async () => {
-  assert.deepEqual(ALERT_TYPES, ["all", "cafe", "live"]);
+  assert.deepEqual(ALERT_TYPES, ["all", "cafe", "live", "official", "cafe_official", "all_official"]);
   assert.equal(normalizeTypes(undefined), "all");
   assert.equal(normalizeTypes("cafe"), "cafe");
   assert.equal(normalizeTypes("live"), "live");
+  assert.equal(normalizeTypes("official"), "official");
+  assert.equal(normalizeTypes("cafe_official"), "cafe_official");
+  assert.equal(normalizeTypes("all_official"), "all_official");
   assert.equal(normalizeTypes("weird"), "all");
 
   const kv = makeKV();
@@ -129,12 +135,35 @@ test("saveSubscription 은 알림 종류(types)를 저장하고, 없거나 잘�
   assert.equal((await saveSubscription(kv, legacy("900", "222", { types: "cafe" }))).types, "cafe");
   assert.equal((await saveSubscription(kv, legacy("900", "333", { types: "live" }))).types, "live");
   assert.equal((await saveSubscription(kv, legacy("900", "444", { types: "weird" }))).types, "all");
+  assert.equal((await saveSubscription(kv, legacy("900", "555", { types: "official" }))).types, "official");
+  assert.equal((await saveSubscription(kv, legacy("900", "666", { types: "cafe_official" }))).types, "cafe_official");
+  assert.equal((await saveSubscription(kv, legacy("900", "777", { types: "all_official" }))).types, "all_official");
 
   const subs = await listAllSubscriptions(kv);
   assert.equal(subs.find((row) => row.channelId === "111").types, "all");
   assert.equal(subs.find((row) => row.channelId === "222").types, "cafe");
   assert.equal(subs.find((row) => row.channelId === "333").types, "live");
   assert.equal((await kv.get("sub:900:222", "json")).types, "cafe");
+});
+
+test("알림 종류별 Cafe·생방·공식 공지 포함 여부 — all 은 예전처럼 공식 공지를 받지 않는다", () => {
+  const expected = {
+    all: { cafe: true, live: true, official: false },
+    cafe: { cafe: true, live: false, official: false },
+    live: { cafe: false, live: true, official: false },
+    official: { cafe: false, live: false, official: true },
+    cafe_official: { cafe: true, live: false, official: true },
+    all_official: { cafe: true, live: true, official: true },
+  };
+  for (const [types, flags] of Object.entries(expected)) {
+    assert.equal(includesCafeNotices(types), flags.cafe, `${types} cafe`);
+    assert.equal(includesLiveAlerts(types), flags.live, `${types} live`);
+    assert.equal(includesOfficialNotices(types), flags.official, `${types} official`);
+  }
+  // 값이 없는 예전 구독은 all 과 같다.
+  assert.equal(includesCafeNotices(undefined), true);
+  assert.equal(includesLiveAlerts(undefined), true);
+  assert.equal(includesOfficialNotices(undefined), false);
 });
 
 test("예전 구독처럼 types 가 없는 기록은 all 로 읽힌다", async () => {

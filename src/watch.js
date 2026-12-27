@@ -1,9 +1,9 @@
 // Cron 으로 도는 감시 — 새 카페 글과 새 생방송을 찾아 등록된 웹훅으로 보냅니다.
 // 무료 한도를 아끼려고, 구독이 없으면 스냅샷만 준비하고 곧바로 끝냅니다.
 
-import { getNotices, getStatus } from "./api.js";
+import { getNotices, getOfficialNotices, getStatus } from "./api.js";
 import { mentionPayload } from "./broadcast.js";
-import { LOGO_URL, WEBHOOK_NAME } from "./config.js";
+import { LOGO_URL, WEBHOOK_NAME, isOfficialNotice } from "./config.js";
 import { API_BASE, editWebhookMessage, executeWebhook } from "./discord.js";
 import { liveAlertEmbed, noticeAlertContent, noticeAlertEmbed } from "./embeds.js";
 import { truncate } from "./format.js";
@@ -11,6 +11,9 @@ import { noticeTimeLabel } from "./noticeTime.js";
 import {
   KEY,
   deleteSubscription,
+  includesCafeNotices,
+  includesLiveAlerts,
+  includesOfficialNotices,
   listAllSubscriptions,
   mergeSeenIds,
   normalizeSilent,
@@ -74,17 +77,24 @@ export function findLiveStarts(members, previousLive) {
   return { starts, next };
 }
 
-/** 구독 조건(알림 종류·멤버·중요만)에 카페 글이 맞는지. */
+/** 구독 조건(알림 종류·멤버·중요만)에 카페 글이 맞는지.
+ *  스텔라이브 공식 공지사항 게시판 글은 공식 공지를 포함한 종류를 직접 고른 구독에만 갑니다
+ *  (예전 '전체' 구독이 공식 공지를 갑자기 받지 않게). */
 export function matchesSubscription(subscription, notice) {
-  if (normalizeTypes(subscription.types) === "live") return false;
-  if (subscription.memberId && subscription.memberId !== notice.memberId) return false;
+  const types = normalizeTypes(subscription.types);
+  if (isOfficialNotice(notice)) {
+    if (!includesOfficialNotices(types)) return false;
+  } else {
+    if (!includesCafeNotices(types)) return false;
+    if (subscription.memberId && subscription.memberId !== notice.memberId) return false;
+  }
   if (subscription.importantOnly && !notice.isImportant) return false;
   return true;
 }
 
-/** 구독의 알림 종류가 방송 시작 알림을 받는지. 'cafe' 는 받지 않습니다. */
+/** 구독의 알림 종류가 방송 시작 알림을 받는지. 'cafe'·'official' 은 받지 않습니다. */
 export function allowsLiveAlert(subscription) {
-  return normalizeTypes(subscription && subscription.types) !== "cafe";
+  return includesLiveAlerts(subscription && subscription.types);
 }
 
 function sameJson(a, b) {
@@ -116,6 +126,28 @@ export async function ensureSnapshot(env, { fetchImpl = fetch, now = Date.now() 
   });
   await writeSnapshot(kv, KEY.live, { live, at: new Date(now).toISOString() });
   await kv.put(KEY.ready, new Date(now).toISOString());
+  return true;
+}
+
+/**
+ * 스텔라이브 공식 공지사항 옵션을 처음 켜는 순간, 지금 문어 있는 공식 공지 id 를 '이미 본 것'으로 적어 둡니다.
+ * 이렇게 해 두면 옵션을 켜자마자 지난 공지가 한꺼번에 오지 않고, 켠 뒤 새로 올라온 글부터 알립니다.
+ */
+export async function seedOfficialNotices(env, { fetchImpl = fetch, now = Date.now() } = {}) {
+  const kv = env && env.STELNOTE_KV;
+  if (!kv) return false;
+  if (await kv.get(KEY.officialReady)) return false;
+  let data = null;
+  try {
+    data = await getOfficialNotices(env, { limit: NOTICE_LIMIT }, { fetchImpl });
+  } catch {
+    data = null; // 못 불러오면 다음 크론이 조용히 기록합니다.
+  }
+  if (!data) return false;
+  const snapshot = (await readSnapshot(kv, KEY.notices)) || {};
+  const ids = mergeSeenIds(snapshot.ids, data.notices);
+  await writeSnapshot(kv, KEY.notices, { ids, at: new Date(now).toISOString() });
+  await kv.put(KEY.officialReady, new Date(now).toISOString());
   return true;
 }
 
@@ -194,9 +226,11 @@ async function defaultDeliver({ subscription, payload, fetchImpl, wait = false }
   });
 }
 
-/** 회원 전용 글인데 발송 시점에는 아직 방송 시각을 못 읽은 글인지. */
+/** 회원 전용 글인데 발송 시점에는 아직 방송 시각을 못 읽은 글인지.
+ *  공식 공지사항 글의 시각은 행사·이벤트 시각일 수 있어 방송 시각으로 채우지 않고 기다리지도 않습니다. */
 export function needsTimeFollowUp(notice) {
   if (!notice) return false;
+  if (isOfficialNotice(notice)) return false;
   if (noticeTimeLabel(notice)) return false;
   // 본문 미리보기가 있는 공개 글에는 StelLight 일정 힌트가 붙지 않으니 기다리지 않습니다.
   return notice.preview == null;
@@ -242,6 +276,17 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
     notices = null;
   }
 
+  // 스텔라이브 공식 공지사항 게시판은 이걸 받기로 고른 구독이 있을 때만 부릅니다(API·KV 호출 절약).
+  const wantsOfficial = subscriptions.some((subscription) => includesOfficialNotices(subscription.types));
+  let officialNotices = null;
+  if (wantsOfficial) {
+    try {
+      officialNotices = await getOfficialNotices(env, { limit: NOTICE_LIMIT }, { fetchImpl });
+    } catch {
+      officialNotices = null;
+    }
+  }
+
   let status = null;
   try {
     status = await getStatus(env, { fetchImpl });
@@ -249,17 +294,32 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
     status = null;
   }
 
-  if (!notices && !status) return { skipped: "api-down" };
+  if (!notices && !status && !officialNotices) return { skipped: "api-down" };
 
-  const freshNotices = notices ? findNewNotices(notices.notices, noticeSnapshot.ids, { now }) : [];
+  const memberFresh = notices ? findNewNotices(notices.notices, noticeSnapshot.ids, { now }) : [];
+  // 공식 공지도 같은 스냅샷 id 목록으로 중복을 가립니다(네이버 카페 글 id 는 게시판이 달라도 서로 겹치지 않습니다).
+  // 처음 켴 때는 지난 공지를 보내지 않고 조용히 기록만 합니다.
+  const officialRows = officialNotices ? officialNotices.notices : [];
+  let officialFresh = [];
+  let officialSeed = [];
+  let officialReadyFlag = false;
+  if (wantsOfficial && officialNotices) {
+    officialReadyFlag = Boolean(await kv.get(KEY.officialReady));
+    if (officialReadyFlag) officialFresh = findNewNotices(officialRows, noticeSnapshot.ids, { now });
+    else officialSeed = officialRows;
+  }
+  const freshNotices = [...memberFresh, ...officialFresh];
   const liveRows = status ? status.members : [];
   const { starts, next } = findLiveStarts(liveRows, liveSnapshot.live);
 
   if (!ready) {
     await writeSnapshot(kv, KEY.notices, {
-      ids: mergeSeenIds(noticeSnapshot.ids, freshNotices),
+      ids: mergeSeenIds(noticeSnapshot.ids, [...memberFresh, ...(wantsOfficial && officialNotices ? officialRows : [])]),
       at: new Date(now).toISOString(),
     });
+    if (wantsOfficial && officialNotices && !officialReadyFlag) {
+      await kv.put(KEY.officialReady, new Date(now).toISOString());
+    }
     await writeSnapshot(kv, KEY.live, { live: next, at: new Date(now).toISOString() });
     await kv.put(KEY.ready, new Date(now).toISOString());
     return { seeded: true, notices: freshNotices.length, lives: starts.length };
@@ -399,11 +459,16 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
   }
 
   // 새 글이 없으면 본 글 목록도 그대로라 다시 쓰지 않습니다(KV 쓰기 한도).
-  if (freshNotices.length > 0) {
+  // 공식 공지를 처음 켴 때 본 id 들(officialSeed)도 함께 기록합니다.
+  const snapshotAdd = [...freshNotices, ...officialSeed];
+  if (snapshotAdd.length > 0) {
     await writeSnapshot(kv, KEY.notices, {
-      ids: mergeSeenIds(noticeSnapshot.ids, freshNotices),
+      ids: mergeSeenIds(noticeSnapshot.ids, snapshotAdd),
       at: new Date(now).toISOString(),
     });
+  }
+  if (wantsOfficial && officialNotices && !officialReadyFlag) {
+    await kv.put(KEY.officialReady, new Date(now).toISOString());
   }
   if (status && !sameJson(liveSnapshot.live, next)) {
     await writeSnapshot(kv, KEY.live, { live: next, at: new Date(now).toISOString() });

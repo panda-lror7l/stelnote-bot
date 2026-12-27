@@ -5,25 +5,33 @@ import {
   BROADCAST_FOOTER,
   DISCLAIMER,
   NOTICE_MEMBERS,
+  OFFICIAL_BOARD_NAME,
   SOURCE_URL,
   findMember,
+  isOfficialNotice,
   memberColor,
   memberLabelWithEmoji,
 } from "./config.js";
 import { clampLines, durationText, elapsedText, numberText, timeAgo, timeFull, timeShort, toUnixSeconds, truncate } from "./format.js";
 import { noticeTimeLabel } from "./noticeTime.js";
-import { normalizeSilent, normalizeTypes } from "./store.js";
+import { includesCafeNotices, includesOfficialNotices, normalizeSilent, normalizeTypes } from "./store.js";
 
 // /공지 설정 의 '종류' 선택지와 안내 문구
 export const ALERT_TYPE_CHOICES = [
   { name: "전체 (방송 시작 + 카페 공지)", value: "all" },
   { name: "카페 공지만", value: "cafe" },
   { name: "방송 시작만", value: "live" },
+  { name: "공식 공지 (스텔라이브)", value: "official" },
+  { name: "카페 공지 + 공식 공지 (스텔라이브)", value: "cafe_official" },
+  { name: "전체 + 공식 공지 (스텔라이브)", value: "all_official" },
 ];
 export const ALERT_TYPE_LABEL = {
   all: "전체 (방송 시작 + 카페 공지)",
   cafe: "카페 공지만",
   live: "방송 시작만",
+  official: "공식 공지 (스텔라이브)",
+  cafe_official: "카페 공지 + 공식 공지",
+  all_official: "전체 + 공식 공지",
 };
 
 // /공지 설정 의 '무음' 선택지와 표기
@@ -132,7 +140,8 @@ function previewLines(notice, max = NOTICE_PREVIEW_MAX, budget = EMBED_DESCRIPTI
   const lines = [];
   if (notice && notice.previewLocked) lines.push("> 🔒 회원 전용 글이라 본문 미리보기를 불러올 수 없어요.");
   else lines.push("> 본문 미리보기는 카페에서 확인해 주세요.");
-  const hint = truncate(notice && notice.scheduleHint, 160);
+  // 공식 공지사항은 행사 공지가 많으니 멤버 방송 일정(StelLight) 힌트를 붙이지 않습니다.
+  const hint = isOfficialNotice(notice) ? "" : truncate(notice && notice.scheduleHint, 160);
   if (hint) lines.push(`> 📅 오늘 일정 · ${hint} (${STELLIGHT_CREDIT})`);
   return lines;
 }
@@ -310,7 +319,7 @@ export function noticesEmbed(payload, { now = Date.now(), label = "", silent = "
     // 제목과 본문이 같은 짧은 글은 미리보기를 한 번만 보여 줍니다.
     const body = preview && preview !== titleText ? `\n> ${preview}` : "";
     // 본문을 못 읽는 글이면 그 자리에 StelLight 오늘 일정을 한 줄로 보여 줍니다.
-    const hint = !notice.preview ? truncate(notice.scheduleHint, 100) : "";
+    const hint = !notice.preview && !isOfficialNotice(notice) ? truncate(notice.scheduleHint, 100) : "";
     const schedule = hint ? `\n> 📅 ${hint} (${STELLIGHT_CREDIT})` : "";
     return `${head}${title}\n> ${meta}${body}${schedule}`;
   });
@@ -334,8 +343,10 @@ function noticeMemberLabel(notice) {
 
 /** 메시지 본문(content)에 넣는 휴대폰 알림 배너 한 줄 요약.
  *  "👻 하나요 히요리 · ⏰ 20:00 방송", "👻 하나요 히요리 · 😴 오늘 휴방",
- *  시간·휴방 정보가 없으면 "☁️ 아오쿠모 린 · 새 공지" 처럼 멤버 뒤에 '새 공지'를 붙입니다. */
+ *  시간·휴방 정보가 없으면 "☁️ 아오쿠모 린 · 새 공지" 처럼 멤버 뒤에 '새 공지'를 붙입니다.
+ *  스텔라이브 공식 공지사항은 시각·휴방 배지 없이 "📢 스텔라이브 공식 공지" 로만 보여 줍니다. */
 export function noticeAlertContent(notice) {
+  if (isOfficialNotice(notice)) return `📢 ${OFFICIAL_BOARD_NAME}`;
   const memberLabel = noticeMemberLabel(notice);
   const timeLabel = noticeTimeLabel(notice);
   if (!memberLabel) return timeLabel || "새 공지";
@@ -346,10 +357,11 @@ export function noticeAlertContent(notice) {
  *  멤버 이름과 방송 시각은 메시지 content 한 줄 요약에만 넣어, 휴대폰 알림 배너에는 그 한 줄만 뜨고
  *  채팅방 안에서는 제목과 위아래가 겹치지 않게 합니다(author·상대 시각 줄·게시판 필드 없음). */
 export function noticeAlertEmbed(notice) {
+  const official = isOfficialNotice(notice);
   const embed = {
     title: truncate(notice.title || "(제목 없음)", 200),
     url: notice.url,
-    color: memberColor(notice.memberId),
+    color: official ? COLOR.notice : memberColor(notice.memberId),
     footer: { text: "스텔노트 · 비공식" },
   };
   const tags = tagsText(notice.tags);
@@ -395,11 +407,23 @@ export function setupEmbed(subscription) {
     all: `이제 ${channel} 채널로 새 카페 글과 치지직 방송 시작을 알려 드려요.`,
     cafe: `이제 ${channel} 채널로 새 카페 글이 올라올 때마다 알려 드려요.`,
     live: `이제 ${channel} 채널로 치지직 방송이 시작될 때마다 알려 드려요.`,
+    official: `이제 ${channel} 채널로 스텔라이브 공식 공지사항이 올라올 때마다 알려 드려요.`,
+    cafe_official: `이제 ${channel} 채널로 새 카페 글과 스텔라이브 공식 공지사항을 알려 드려요.`,
+    all_official: `이제 ${channel} 채널로 새 카페 글·스텔라이브 공식 공지사항·치지직 방송 시작을 알려 드려요.`,
   }[types];
+  const cafeOn = includesCafeNotices(types);
+  const officialOn = includesOfficialNotices(types);
+  const memberWho = member ? `**${member.name}**` : `**전체 ${NOTICE_MEMBERS.length}명**`;
+  const target =
+    cafeOn && officialOn
+      ? `${memberWho} + **${OFFICIAL_BOARD_NAME}**`
+      : officialOn
+        ? `**${OFFICIAL_BOARD_NAME}**`
+        : memberWho;
   const lines = [
     intro,
     "",
-    `• 대상: ${member ? `**${member.name}**` : `**전체 ${NOTICE_MEMBERS.length}명**`}`,
+    `• 대상: ${target}`,
     `• 알림 종류: **${ALERT_TYPE_LABEL[types]}**`,
     `• 멘션: ${mentionLabel(subscription)}`,
     `• 무음: ${SILENT_LABEL[normalizeSilent(subscription.silent)]}`,
@@ -500,9 +524,10 @@ export function listEmbed(subs) {
   }
   const lines = subs.map((sub) => {
     const member = sub.memberId ? findMember(sub.memberId) : null;
-    const who = member ? member.name : "전체 멤버";
     const types = normalizeTypes(sub.types);
-    const kind = types === "all" ? "" : ` · ${ALERT_TYPE_LABEL[types]}`;
+    const officialOnly = types === "official";
+    const who = officialOnly ? OFFICIAL_BOARD_NAME : member ? member.name : "전체 멤버";
+    const kind = types === "all" || officialOnly ? "" : ` · ${ALERT_TYPE_LABEL[types]}`;
     const only = sub.importantOnly ? " · 중요만" : "";
     const ping = sub.mentionType && sub.mentionType !== "none" ? ` · ping ${mentionLabel(sub)}` : "";
     const badge = silentBadge(sub.silent);
@@ -537,9 +562,9 @@ export function helpEmbed() {
     description: [
       "스텔노트(StelNote) 팬 커뮤니티 도구의 카페 공지·치지직 생방송을 디스코드로 전하는 비공식 봇이에요.",
       "",
-      "**/공지 설정** — 채널·멤버·종류(전체/카페 공지만/방송 시작만)·멘션·무음을 골라 자동 알림",
+      "**/공지 설정** — 채널·멤버·종류(전체/카페 공지만/방송 시작만/공식 공지)·멘션·무음을 골라 자동 알림",
       "**/공지 테스트** — 설정한 채널로 예시 알림을 보내 보기",
-      "**/공지 보기** — 지금 올라온 최신 공지 확인",
+      "**/공지 보기** — 지금 올라온 최신 공지 확인 (공식 공지사항도 볼 수 있어요)",
       "**/공지 해제 · /공지 목록** — 알림 끄기·정리",
       "**/봇 공지받기** — (서버 관리자) 봇 업데이트·운영 소식 받기",
       "**/상태** — 생방·방종·휴방·일정 공지를 한 번에",
@@ -582,6 +607,7 @@ export function noticeTestEmbed({ now = Date.now() } = {}) {
       "",
       "예) 🧭 아라하시 타비 · ⏰ 19:00 방송",
       "> 오늘 19시 방송합니다! 많은 시청 부탁드려요.",
+      "예) 📢 스텔라이브 공식 공지 (공식 공지를 고른 경우)",
     ].join("\n"),
     color: COLOR.ok,
     footer: { text: "스텔노트 · 비공식 팬 도구" },
