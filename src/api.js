@@ -54,5 +54,9 @@ export async function getOfficialNotices(env, { limit = 20, type, keyword } = {}
   query.set("limit", String(limit));
   const data = await requestJson(env, `/api/notices?${query.toString()}`, options);
   if (!data || !Array.isArray(data.notices)) throw new Error("notices payload 없음");
+  if (data.scope !== "official" || !Array.isArray(data.failedMembers) ||
+      data.failedMembers.includes("official")) {
+    throw new Error("공식 게시판 조회 실패");
+  }
   return data;
 }

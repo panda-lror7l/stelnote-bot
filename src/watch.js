@@ -312,6 +312,12 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
   const liveRows = status ? status.members : [];
   const { starts, next } = findLiveStarts(liveRows, liveSnapshot.live);
 
+  for (const failure of status?.failures || []) {
+    if (failure.kind !== "live") continue;
+    const id = failure.memberId;
+    if (liveSnapshot.live?.[id]) next[id] = liveSnapshot.live[id];
+  }
+
   if (!ready) {
     await writeSnapshot(kv, KEY.notices, {
       ids: mergeSeenIds(noticeSnapshot.ids, [...memberFresh, ...(wantsOfficial && officialNotices ? officialRows : [])]),
@@ -340,13 +346,13 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
   if (pending.length) {
     const kept = [];
     for (const entry of pending) {
+      const age = Number(now) - Number(entry.createdAt);
+      if (!Number.isFinite(age) || age > PENDING_TIME_TTL_MS) {
+        pendingChanged = true;
+        continue;
+      }
       const updated = noticeById.get(String(entry.noticeId));
-      const readyToPatch = updated && noticeTimeLabel(updated);
-      if (!readyToPatch) {
-        if (Number(now) - Number(entry.createdAt || 0) > PENDING_TIME_TTL_MS) {
-          pendingChanged = true;
-          continue;
-        }
+      if (!updated || !noticeTimeLabel(updated)) {
         kept.push(entry);
         continue;
       }
@@ -378,7 +384,7 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
         if (code === 404 || code === 401 || code === 403) continue;
         stillWaiting.push(delivery);
       }
-      pendingChanged = true;
+      if (stillWaiting.length !== entry.deliveries.length) pendingChanged = true;
       if (stillWaiting.length) kept.push({ ...entry, deliveries: stillWaiting });
     }
     pending = kept;

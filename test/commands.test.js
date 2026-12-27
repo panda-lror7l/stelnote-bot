@@ -1128,7 +1128,7 @@ test("/공지 보기 멤버:전체 는 멤버 필터 없이 최신 공지를 보
 
 function officialRoutes(rows = [officialNotice({ id: "1178342", title: "스텔라이브 에버리스 사키하네 후야 신의상 공개!" })]) {
   return {
-    "/api/notices?scope=official": () => jsonResponse({ ok: true, scope: "official", updatedAt: "2026-12-13T13:00:00.000Z", notices: rows }),
+    "/api/notices?scope=official": () => jsonResponse({ ok: true, scope: "official", failedMembers: [], updatedAt: "2026-12-13T13:00:00.000Z", notices: rows }),
     ...baseRoutes,
   };
 }

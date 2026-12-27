@@ -825,7 +825,7 @@ test("withSilent 는 카페·생방 종류에 맞게 flags 4096 을 붙인다", 
 
 // ---------- 스텔라이브 공식 공지사항 게시판(scope=official) ----------
 
-const officialFetch = (rows) => () => jsonResponse({ ok: true, scope: "official", notices: rows });
+const officialFetch = (rows) => () => jsonResponse({ ok: true, scope: "official", failedMembers: [], notices: rows });
 
 function officialSub(subscription) {
   return makeKV({
@@ -1043,4 +1043,272 @@ test("공식 공지 API 가 실패해도 멤버 공지 알림은 그대로 간�
   assert.equal(result.notices, 1);
   assert.equal(deliver.sent.length, 1);
   assert.equal(deliver.sent[0].payload.content, "🧭 아라하시 타비 · 새 공지");
+});
+
+// ---------- 감사패치 회귀 테스트 (S1 · S3 · M1) ----------
+
+test("S1: 공식 게시판 조회가 실패하면 official_ready 를 찍지 않고, 복구되면 지난 공지를 조용히 기록한 뒤 새 글만 알린다", async () => {
+  const kv = makeKV({
+    "subs:all": JSON.stringify({ subscriptions: [sub({ types: "official" })] }),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["m1001"] }),
+    "snap:live": JSON.stringify({ live: {} }),
+  });
+  const oldPosts = [officialNotice({ id: "o-old1", minutesAgo: 30 }), officialNotice({ id: "o-old2", minutesAgo: 90 })];
+
+  // 200 이지만 공식 게시판만 실패(failedMembers: ["official"]) — 빈 목록을 '이미 본 것'으로 찍으면 안 된다.
+  const outageEnv = envWith(kv, {
+    "/api/notices?scope=official": () => jsonResponse({ ok: true, scope: "official", failedMembers: ["official"], notices: [] }),
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: "m1001" })] }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+  const duringOutage = recorder();
+  await runWatch({ env: outageEnv, fetchImpl: outageEnv.__fetch, now: NOW, deliver: duringOutage });
+  assert.equal(duringOutage.sent.length, 0);
+  assert.equal(await kv.get("state:official_ready"), null, "실패를 '이미 본 것'으로 찍지 않는다");
+  assert.equal((await kv.get("snap:notices", "json")).ids.includes("o-old1"), false);
+
+  // 복구: 지난 공식 공지가 그대로 내려온다 — 몰려오지 않고 조용히 기록만 한다.
+  const recoveredEnv = envWith(kv, {
+    "/api/notices?scope=official": officialFetch(oldPosts),
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: "m1001" })] }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+  const duringRecovery = recorder();
+  const second = await runWatch({ env: recoveredEnv, fetchImpl: recoveredEnv.__fetch, now: NOW + 60000, deliver: duringRecovery });
+  assert.equal(duringRecovery.sent.length, 0, "복구되자마자 지난 공식 공지가 쏟아지지 않는다");
+  assert.equal(second.notices, 0);
+  assert.ok(await kv.get("state:official_ready"));
+  const seeded = await kv.get("snap:notices", "json");
+  assert.ok(seeded.ids.includes("o-old1"));
+  assert.ok(seeded.ids.includes("o-old2"));
+
+  // 다음 크론에 새 공식 공지가 올라오면 한 번만 보낸다.
+  const nextEnv = envWith(kv, {
+    "/api/notices?scope=official": officialFetch([officialNotice({ id: "o-new", minutesAgo: 2 }), ...oldPosts]),
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: "m1001" })] }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+  const afterNew = recorder();
+  const third = await runWatch({ env: nextEnv, fetchImpl: nextEnv.__fetch, now: NOW + 120000, deliver: afterNew });
+  assert.equal(third.notices, 1);
+  assert.equal(afterNew.sent.length, 1);
+  assert.match(afterNew.sent[0].payload.embeds[0].url, /o-new/);
+});
+
+test("S1: 공식 게시판 응답이 공식 범위가 아니거나 failedMembers 가 비정상이면 seedOfficialNotices 는 기록하지 않고 false", async () => {
+  const badBodies = [
+    ["failedMembers 에 official", { ok: true, scope: "official", failedMembers: ["official"], notices: [] }],
+    ["scope 가 members", { ok: true, scope: "members", failedMembers: [], notices: [officialNotice({ id: "o1" })] }],
+    ["failedMembers 없음", { ok: true, scope: "official", notices: [officialNotice({ id: "o1" })] }],
+  ];
+  for (const [label, body] of badBodies) {
+    const kv = makeKV({ "snap:notices": JSON.stringify({ ids: ["m1001"] }) });
+    const env = envWith(kv, { "/api/notices?scope=official": () => jsonResponse(body) });
+    assert.equal(await seedOfficialNotices(env, { fetchImpl: env.__fetch, now: NOW }), false, label);
+    assert.equal(await kv.get("state:official_ready"), null, label);
+    assert.deepEqual((await kv.get("snap:notices", "json")).ids, ["m1001"], label);
+  }
+});
+
+test("S3: 생방 조회가 실패한 멤버는 이전 생방 표시를 지우지 않아, 같은 방송이 복구돼도 다시 알리지 않는다", async () => {
+  const openedAt = "2026-12-13T12:50:00.000Z";
+  const kv = makeKV({
+    "sub:900:111": JSON.stringify(sub({ types: "live" })),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["m1001"] }),
+    "snap:live": JSON.stringify({ live: { tabi: openedAt } }),
+  });
+  // 실패 크론: tabi 의 live 조회가 실패해 status.members 에 tabi 가 없다.
+  const outageStatus = { ...statusPayload({ standby: [{ memberId: "rin" }] }), failures: [{ memberId: "tabi", kind: "live" }] };
+  const outageEnv = envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: "m1001" })] }),
+    "/api/status": () => jsonResponse(outageStatus),
+  });
+  const duringOutage = recorder();
+  await runWatch({ env: outageEnv, fetchImpl: outageEnv.__fetch, now: NOW, deliver: duringOutage });
+  assert.equal(duringOutage.sent.length, 0);
+  assert.equal((await kv.get("snap:live", "json")).live.tabi, openedAt, "실패한 멤버의 생방 표시를 보존한다");
+
+  // 복구 크론: 같은 openedAt 으로 다시 LIVE 가 내려온다.
+  const recoveredEnv = envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: "m1001" })] }),
+    "/api/status": () => jsonResponse(statusPayload({ live: [{ memberId: "tabi", openedAt }] })),
+  });
+  const duringRecovery = recorder();
+  const result = await runWatch({ env: recoveredEnv, fetchImpl: recoveredEnv.__fetch, now: NOW + 60000, deliver: duringRecovery });
+  assert.equal(duringRecovery.sent.length, 0, "같은 방송이면 복구 때 다시 알리지 않는다");
+  assert.equal(result.lives, 0);
+});
+
+test("S3: live 가 아닌(videos) 조회 실패는 생방 표시를 보존하지 않는다", async () => {
+  const openedAt = "2026-12-13T12:50:00.000Z";
+  const kv = makeKV({
+    "sub:900:111": JSON.stringify(sub({ types: "live" })),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["m1001"] }),
+    "snap:live": JSON.stringify({ live: { tabi: openedAt } }),
+  });
+  const videosFailure = { ...statusPayload({ standby: [{ memberId: "rin" }] }), failures: [{ memberId: "tabi", kind: "videos" }] };
+  const env = envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: "m1001" })] }),
+    "/api/status": () => jsonResponse(videosFailure),
+  });
+  await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver: recorder() });
+  assert.deepEqual((await kv.get("snap:live", "json")).live, {}, "videos 실패는 생방 표시를 지운다");
+
+  // 같은 openedAt 으로 돌아오면 새 생방으로 보고 알린다.
+  const backEnv = envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [notice({ id: "m1001" })] }),
+    "/api/status": () => jsonResponse(statusPayload({ live: [{ memberId: "tabi", openedAt }] })),
+  });
+  const deliver = recorder();
+  const result = await runWatch({ env: backEnv, fetchImpl: backEnv.__fetch, now: NOW + 60000, deliver });
+  assert.equal(result.lives, 1);
+  assert.equal(deliver.sent.length, 1);
+});
+
+test("M1: 대기 항목은 시각이 이미 있어도 10분이 지나면(또는 createdAt 이 잘못됐으면) PATCH 없이 정리한다", async () => {
+  const timed = (id) =>
+    notice({ id, preview: null, previewLocked: true, scheduleHint: null, broadcastTime: "18:20" });
+  const kv = makeKV({
+    "sub:900:111": JSON.stringify(sub()),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["7004", "7005", "7006"] }),
+    "snap:live": JSON.stringify({ live: {} }),
+    "state:pending_time": JSON.stringify({
+      items: [
+        {
+          noticeId: "7004",
+          memberId: "tabi",
+          createdAt: NOW - 11 * 60 * 1000,
+          deliveries: [{ guildId: "900", channelId: "111", webhookId: "wh1", webhookToken: "tok1", messageId: "msg-11min" }],
+        },
+        {
+          noticeId: "7005",
+          memberId: "tabi",
+          deliveries: [{ guildId: "900", channelId: "111", webhookId: "wh1", webhookToken: "tok1", messageId: "msg-nocreated" }],
+        },
+        {
+          noticeId: "7006",
+          memberId: "tabi",
+          createdAt: "not-a-time",
+          deliveries: [{ guildId: "900", channelId: "111", webhookId: "wh1", webhookToken: "tok1", messageId: "msg-badcreated" }],
+        },
+      ],
+    }),
+  });
+  const env = envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [timed("7004"), timed("7005"), timed("7006")] }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+  const patchCalls = [];
+  const result = await runWatch({
+    env,
+    fetchImpl: env.__fetch,
+    now: NOW,
+    deliver: recorder(),
+    patch: async (args) => {
+      patchCalls.push(args);
+      return { ok: false, status: 500 };
+    },
+  });
+  assert.equal(patchCalls.length, 0, "만료된 대기는 PATCH 를 시도하지 않는다");
+  assert.equal(result.patched, 0);
+  assert.deepEqual((await kv.get("state:pending_time", "json")).items, []);
+});
+
+test("M1: 정확히 10분 된 대기 항목은 아직 유효해 PATCH 를 시도하고, PATCH 가 계속 500 이어도 대기 목록 KV 를 다시 쓰지 않는다", async () => {
+  const timed = notice({ id: "7007", preview: null, previewLocked: true, scheduleHint: null, broadcastTime: "18:20" });
+  const kv = makeKV({
+    "sub:900:111": JSON.stringify(sub()),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["7007"] }),
+    "snap:live": JSON.stringify({ live: {} }),
+    "state:last_watch": JSON.stringify({ at: "2026-12-13T12:59:00.000Z" }),
+    "state:pending_time": JSON.stringify({
+      items: [
+        {
+          noticeId: "7007",
+          memberId: "tabi",
+          createdAt: NOW - 10 * 60 * 1000,
+          deliveries: [{ guildId: "900", channelId: "111", webhookId: "wh1", webhookToken: "tok1", messageId: "msg-exact" }],
+        },
+      ],
+    }),
+  });
+  const putKeys = [];
+  const originalPut = kv.put;
+  kv.put = async (key, value) => {
+    putKeys.push(key);
+    return originalPut(key, value);
+  };
+  const env = envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [timed] }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+  const patchCalls = [];
+  const result = await runWatch({
+    env,
+    fetchImpl: env.__fetch,
+    now: NOW,
+    deliver: recorder(),
+    patch: async (args) => {
+      patchCalls.push(args);
+      return { ok: false, status: 500 };
+    },
+  });
+  assert.equal(patchCalls.length, 1, "정확히 10분은 아직 시도한다");
+  assert.equal(patchCalls[0].delivery.messageId, "msg-exact");
+  assert.equal(result.patched, 0);
+  assert.equal(putKeys.includes("state:pending_time"), false, "대기 내용이 그대로면 KV 를 다시 쓰지 않는다");
+  const saved = await kv.get("state:pending_time", "json");
+  assert.equal(saved.items.length, 1);
+  assert.equal(saved.items[0].deliveries[0].messageId, "msg-exact");
+});
+
+test("M1: PATCH 일부만 성공하면 남은 발송만 남기고 대기 목록을 다시 쓴다", async () => {
+  const timed = notice({ id: "7008", preview: null, previewLocked: true, scheduleHint: null, broadcastTime: "18:20" });
+  const kv = makeKV({
+    "sub:900:111": JSON.stringify(sub()),
+    "state:ready": "2026-12-13T12:00:00.000Z",
+    "snap:notices": JSON.stringify({ ids: ["7008"] }),
+    "snap:live": JSON.stringify({ live: {} }),
+    "state:last_watch": JSON.stringify({ at: "2026-12-13T12:59:00.000Z" }),
+    "state:pending_time": JSON.stringify({
+      items: [
+        {
+          noticeId: "7008",
+          memberId: "tabi",
+          createdAt: NOW - 2 * 60 * 1000,
+          deliveries: [
+            { guildId: "900", channelId: "111", webhookId: "wh1", webhookToken: "tok1", messageId: "msg-ok" },
+            { guildId: "900", channelId: "222", webhookId: "wh2", webhookToken: "tok2", messageId: "msg-fail" },
+          ],
+        },
+      ],
+    }),
+  });
+  const putKeys = [];
+  const originalPut = kv.put;
+  kv.put = async (key, value) => {
+    putKeys.push(key);
+    return originalPut(key, value);
+  };
+  const env = envWith(kv, {
+    "/api/notices": () => jsonResponse({ notices: [timed] }),
+    "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
+  });
+  const result = await runWatch({
+    env,
+    fetchImpl: env.__fetch,
+    now: NOW,
+    deliver: recorder(),
+    patch: async ({ delivery }) => (delivery.messageId === "msg-ok" ? { ok: true, status: 200 } : { ok: false, status: 500 }),
+  });
+  assert.equal(result.patched, 1);
+  assert.equal(putKeys.includes("state:pending_time"), true, "남은 발송이 달라졌으면 KV 를 다시 쓴다");
+  const saved = await kv.get("state:pending_time", "json");
+  assert.equal(saved.items.length, 1);
+  assert.deepEqual(saved.items[0].deliveries.map((row) => row.messageId), ["msg-fail"]);
 });

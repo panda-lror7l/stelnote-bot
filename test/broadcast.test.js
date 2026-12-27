@@ -810,3 +810,31 @@ test("저장할 때 역할 이름도 함께 남긴다 — saveSubscription·save
   const everyone = await getBroadcastChannel(kv, "1");
   assert.equal(everyone.mentionRoleName, "", "역할 멘션이 아니면 이름을 비운다");
 });
+
+// ---------- 감사패치 회귀 테스트 (S4) ----------
+
+test("S4: 공지 전용 채널 상태(listBroadcastStates)를 읽지 못하면 503 store_unavailable 이고 웹훅을 쏘지 않는다", async () => {
+  const base = makeKV({
+    "subs:all": subsIndex([{ guildId: "1", channelId: "11", webhookId: "a", webhookToken: "t" }]),
+  });
+  const kv = {
+    ...base,
+    map: base.map,
+    async list(options = {}) {
+      if (String(options.prefix || "").startsWith("broadcast_channel:")) throw new Error("kv down");
+      return base.list(options);
+    },
+  };
+  const fetchImpl = makeFetch({ "discord.com": jsonResponse({}, 204) });
+  const response = await handleBroadcast({
+    request: makeRequest({ content: "안녕" }),
+    env: { BROADCAST_SECRET: SECRET, STELNOTE_KV: kv },
+    fetchImpl,
+    sleepImpl: noSleep,
+  });
+  assert.equal(response.status, 503);
+  const body = await response.json();
+  assert.equal(body.ok, false);
+  assert.equal(body.error, "store_unavailable");
+  assert.equal(webhookCalls(fetchImpl).length, 0, "웹훅은 한 건도 보내지 않는다");
+});

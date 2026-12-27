@@ -372,8 +372,7 @@ export async function handleBroadcast({
     designated = Object.fromEntries(rows.filter((row) => row.enabled).map((row) => [row.guildId, row]));
     muted = new Set(rows.filter((row) => !row.enabled).map((row) => row.guildId));
   } catch {
-    designated = {};
-    muted = new Set();
+    return json({ ok: false, error: "store_unavailable" }, 503);
   }
   const targets = onePerGuild(subscribed, designated, muted);
   const channels = subscribed.length;
