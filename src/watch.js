@@ -24,8 +24,8 @@ const NOTICE_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 하루 넘은 글은 늦게라
 const LIVE_ALERT_MAX_AGE_MS = 2 * 60 * 60 * 1000; // 이미 두 시간 넘게 켜져 있던 방송은 조용히 기록만
 // 크론이 살아 있다는 표시(state:last_watch)는 이 간격으로만 씁니다 — 1분마다 쓰면 KV 쓰기 한도를 넘습니다.
 const LAST_WATCH_EVERY_MS = 10 * 60 * 1000;
-// 회원 전용 글은 StelLight 오늘 일정이 몇 분 뒤에 올라올 수 있어, 그동안 보낸 메시지 제목을 채워 넣으려고 기다립니다.
-const PENDING_TIME_TTL_MS = 30 * 60 * 1000;
+// 회원 전용 글은 StelLight 오늘 일정이 몇 분 뒤에 올라올 수 있어, 그동안 보낸 메시지 제목을 채워 넣으려고 10분까지 기다립니다.
+const PENDING_TIME_TTL_MS = 10 * 60 * 1000;
 // 디스코드 메시지 플래그 — 소리·푸시 알림 없이 조용히 도착하게 합니다(SUPPRESS_NOTIFICATIONS).
 export const SUPPRESS_NOTIFICATIONS = 4096;
 

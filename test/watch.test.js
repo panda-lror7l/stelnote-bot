@@ -417,26 +417,33 @@ test("회원 전용 공지는 시각을 못 읽으면 보낸 뒤 대기하고, �
   assert.deepEqual(cleared.items, []);
 });
 
-test("시각 없이 보낸 회원 전용 공지도 30분이 지나면 대기를 정리한다", async () => {
-  const pendingNotice = notice({ id: 7002, preview: null, previewLocked: true, scheduleHint: null });
+test("시각 없이 보낸 회원 전용 공지는 10분이 지나면 대기를 정리하고 10분 안이면 남긴다", async () => {
+  const freshNotice = notice({ id: 7002, preview: null, previewLocked: true, scheduleHint: null });
+  const staleNotice = notice({ id: 7003, preview: null, previewLocked: true, scheduleHint: null });
   const kv = makeKV({
     "sub:900:111": JSON.stringify(sub()),
     "state:ready": "2026-12-13T12:00:00.000Z",
-    "snap:notices": JSON.stringify({ ids: ["7002"] }),
+    "snap:notices": JSON.stringify({ ids: ["7002", "7003"] }),
     "snap:live": JSON.stringify({ live: {} }),
     "state:pending_time": JSON.stringify({
       items: [
         {
           noticeId: "7002",
           memberId: "tabi",
-          createdAt: NOW - 31 * 60 * 1000,
+          createdAt: NOW - 9 * 60 * 1000,
+          deliveries: [{ guildId: "900", channelId: "111", webhookId: "wh1", webhookToken: "tok1", messageId: "msg-fresh" }],
+        },
+        {
+          noticeId: "7003",
+          memberId: "tabi",
+          createdAt: NOW - 10 * 60 * 1000 - 1,
           deliveries: [{ guildId: "900", channelId: "111", webhookId: "wh1", webhookToken: "tok1", messageId: "msg-old" }],
         },
       ],
     }),
   });
   const env = envWith(kv, {
-    "/api/notices": () => jsonResponse({ notices: [pendingNotice] }),
+    "/api/notices": () => jsonResponse({ notices: [freshNotice, staleNotice] }),
     "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
   });
   const patchCalls = [];
@@ -452,7 +459,7 @@ test("시각 없이 보낸 회원 전용 공지도 30분이 지나면 대기를 
   });
   assert.equal(result.patched, 0);
   assert.equal(patchCalls.length, 0);
-  assert.deepEqual((await kv.get("state:pending_time", "json")).items, []);
+  assert.deepEqual((await kv.get("state:pending_time", "json")).items.map((row) => row.noticeId), ["7002"]);
 });
 
 test("구독이 없으면 API 를 부르지 않고 끝난다", async () => {
