@@ -18,6 +18,7 @@ export const ResponseType = {
 export const ComponentType = {
   ACTION_ROW: 1,
   BUTTON: 2,
+  STRING_SELECT: 3,
   TEXT_INPUT: 4,
 };
 export const ButtonStyle = { PRIMARY: 1, SECONDARY: 2, SUCCESS: 3, DANGER: 4, LINK: 5 };

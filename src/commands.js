@@ -60,6 +60,7 @@ import { REPORT_CHOICES, REPORT_BODY_MAX, REPORT_BODY_MIN, reportCommand, report
 import { replyCommand } from "./reply.js";
 import { recordInteractionEvent } from "./events.js";
 import { MAINTENANCE_EXEMPT, MAINTENANCE_TIMEOUT_MS, maintenanceLockFor, maintenanceNoticeEmbed } from "./maintenance.js";
+import { povCommand } from "./pov/handler.js";
 
 const TEXT_CHANNEL_TYPES = [0, 5];
 const CHANNEL_TYPE_NAME = { 0: "텍스트", 5: "공지", 2: "음성", 4: "카테고리", 13: "스테이지", 15: "포럼" };
@@ -338,6 +339,7 @@ export async function runCommand({ interaction, env, fetchImpl = fetch, now = Da
   if (name === "제보상태") return reportStatusAdminCommand({ env, interaction, fetchImpl, now });
   if (name === "도움말") return helpCommand();
   if (name === "답변") return replyCommand({ env, interaction, fetchImpl, now });
+  if (name === "다른시점") return povCommand({ env, interaction, fetchImpl, now });
 
   return { response: reply({ content: "모르는 명령이에요.", ephemeral: true }) };
 }
