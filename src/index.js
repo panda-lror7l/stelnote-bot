@@ -48,6 +48,7 @@ import {
   replyMenuResponse,
   replyModalSubmit,
 } from "./reply.js";
+import { POV_MESSAGES, POV_PREFIX, handlePovComponent, handlePovModal } from "./pov/handler.js";
 
 function json(body, status = 200, options = {}) {
   return new Response(JSON.stringify(body), {
@@ -137,6 +138,14 @@ async function handleInteraction(request, env, ctx) {
     if (customId === HELP_PRIVACY_BUTTON_ID) {
       return json(reply({ embeds: [helpPrivacyEmbed()], ephemeral: true }));
     }
+    // /다른시점 버튼·선택 상자 — 식별자는 모두 pov: 로 시작합니다.
+    if (customId.startsWith(POV_PREFIX)) {
+      try {
+        return json(await handlePovComponent({ env, interaction }));
+      } catch {
+        return json(reply({ content: "처리하지 못했어요. 잠시 뒤 다시 시도해 주세요.", ephemeral: true }));
+      }
+    }
     if (customId !== REPORT_BUTTON_ID) return json(ephemeralNote());
     return json(reportModal());
   }
@@ -145,6 +154,14 @@ async function handleInteraction(request, env, ctx) {
   // 제보 답변 모달 제출 — 제보한 사람에게 DM 으로 답장을 보냅니다.
   if (interaction.type === InteractionType.MODAL_SUBMIT) {
     const customId = String((interaction.data && interaction.data.custom_id) || "");
+    // /다른시점 시간 입력 창
+    if (customId.startsWith(POV_PREFIX)) {
+      try {
+        return json(await handlePovModal({ env, interaction }));
+      } catch {
+        return json(reply({ content: "처리하지 못했어요. 잠시 뒤 다시 시도해 주세요.", ephemeral: true }));
+      }
+    }
     const isReply = customId.startsWith(`${REPLY_MODAL_PREFIX}:`);
     if (!isReply && customId !== REPORT_MODAL_ID) return json(ephemeralNote());
 
