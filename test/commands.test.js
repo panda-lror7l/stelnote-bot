@@ -1133,7 +1133,7 @@ function officialRoutes(rows = [officialNotice({ id: "1178342", title: "스텔�
   };
 }
 
-test("/공지 설정 종류:공식 공지 는 official 로 저장하고 지난 공식 공지를 조용히 기록해 둔다", async () => {
+test("/공지 설정 종류:공식 공지 는 official 과 officialEnabledAt 을 저장하고 지난 공식 글은 전역 시드 없이 거른다", async () => {
   const kv = makeKV();
   const env = envWith(kv, officialRoutes([officialNotice({ id: "9001" }), officialNotice({ id: "9002" })]));
   const result = await run(
@@ -1149,12 +1149,15 @@ test("/공지 설정 종류:공식 공지 는 official 로 저장하고 지난 �
   assert.match(payload.embeds[0].description, /스텔라이브 공식 공지사항이 올라올 때마다/);
   const saved = await kv.get("sub:900:111", "json");
   assert.equal(saved.types, "official");
-  // 지난 공식 공지 id 가 스냅샷과 state:official_ready 에 기록되어 한꺼번에 오지 않는다.
-  assert.ok(await kv.get("state:official_ready"));
+  // M2: 지난 공식 글은 전역 시드 대신 구독별 officialEnabledAt(켠 시각)으로 거른다.
+  assert.equal(saved.officialEnabledAt, new Date(NOW).toISOString());
+  assert.equal((await kv.get("subs:all", "json")).subscriptions[0].officialEnabledAt, saved.officialEnabledAt);
+  assert.equal(await kv.get("state:official_ready"), null);
+  // 설정 단계에서는 공식 게시판을 부르지 않고 멤버 공지 스냅샷만 만든다.
+  assert.equal(env.__fetch.calls.some((call) => call.url.includes("scope=official")), false);
   const snapshot = await kv.get("snap:notices", "json");
-  assert.ok(snapshot.ids.includes("9001"));
-  assert.ok(snapshot.ids.includes("9002"));
-  assert.ok(env.__fetch.calls.some((call) => call.url.includes("/api/notices?scope=official")));
+  assert.ok(snapshot.ids.includes("1002"));
+  assert.equal(snapshot.ids.includes("9001"), false);
 });
 
 test("/공지 설정 종류:카페 공지 + 공식 공지·전체 + 공식 공지 를 저장하고 답장에 보여 준다", async () => {
@@ -1175,7 +1178,8 @@ test("/공지 설정 종류:카페 공지 + 공식 공지·전체 + 공식 공�
     assert.match(payload.embeds[0].description, /스텔라이브 공식 공지/);
     const saved = await kv.get("sub:900:111", "json");
     assert.equal(saved.types, value);
-    assert.ok(await kv.get("state:official_ready"), "공식 공지가 포함된 종류는 지난 공식 글도 기록한다");
+    assert.equal(saved.officialEnabledAt, new Date(NOW).toISOString(), "공식 공지가 포함된 종류는 구독별 기준 시각을 저장한다");
+    assert.equal(await kv.get("state:official_ready"), null);
   }
 });
 

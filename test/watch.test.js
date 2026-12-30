@@ -313,7 +313,7 @@ test("새 글도 생방 변화도 없으면 KV 쓰기·목록 조회 없이 끝�
   assert.equal(counts.put, 1);
   assert.equal(await base.get("state:last_watch", "json").then((v) => v.api), "ok");
   assert.equal(counts.list, 0);
-  assert.equal(counts.get, 6); // 색인 · ready · 두 스냅샷 · 마지막 확인 · 시각 대기 목록
+  assert.equal(counts.get, 7); // 색인 · ready · 복구 키 · 두 스냅샷 · 마지막 확인 · 시각 대기 목록
 
   const snapshot = await base.get("snap:notices", "json");
   assert.equal(snapshot.at, "2026-12-13T12:58:00.000Z");
@@ -944,9 +944,12 @@ test("공식 공지를 고른 구독이 없으면 scope=official 을 부르지 �
   assert.equal(await kv.get("state:official_ready"), null);
 });
 
-test("공식 공지 옵션을 처음 켜면 지난 공식 공지를 조용히 기록만 하고 새 글부터 알린다", async () => {
+test("공식 공지 옵션을 켠 구독은 officialEnabledAt 이후 글만 보내고 이전 공식 글은 조용히 지나간다", async () => {
+  const enabledAt = NOW - 5 * 60000;
   const kv = makeKV({
-    "subs:all": JSON.stringify({ subscriptions: [sub({ types: "official" })] }),
+    "subs:all": JSON.stringify({
+      subscriptions: [sub({ types: "official", officialEnabledAt: new Date(enabledAt).toISOString() })],
+    }),
     "state:ready": "2026-12-13T12:00:00.000Z",
     "snap:notices": JSON.stringify({ ids: ["m1001"] }),
     "snap:live": JSON.stringify({ live: {} }),
@@ -959,14 +962,14 @@ test("공식 공지 옵션을 처음 켜면 지난 공식 공지를 조용히 �
   });
   const deliver = recorder();
   const first = await runWatch({ env, fetchImpl: env.__fetch, now: NOW, deliver });
-  assert.equal(deliver.sent.length, 0, "옵션을 켜자마자 지난 공식 공지가 몰려오지 않는다");
+  assert.equal(deliver.sent.length, 0, "옵션을 켜기 전 공식 공지는 보내지 않는다");
   assert.equal(first.notices, 0);
-  assert.ok(await kv.get("state:official_ready"));
-  const seeded = await kv.get("snap:notices", "json");
-  assert.ok(seeded.ids.includes("o-old1"));
-  assert.ok(seeded.ids.includes("o-old2"));
+  assert.equal(await kv.get("state:official_ready"), null, "전역 준비 키 없이 구독별 시각만으로 판정한다");
+  const seen = await kv.get("snap:notices", "json");
+  assert.ok(seen.ids.includes("o-old1"));
+  assert.ok(seen.ids.includes("o-old2"));
 
-  // 다음 크론에 새 공식 공지가 올라오면 한 번만 보낸다.
+  // 다음 크론에 켠 뒤 올라온 공식 공지가 생기면 한 번만 보낸다.
   const envNext = envWith(kv, {
     "/api/notices?scope=official": officialFetch([officialNotice({ id: "o-new", minutesAgo: 2 }), ...oldPosts]),
     "/api/notices": () => jsonResponse({ notices: [notice({ id: "m1001" })] }),
@@ -1047,9 +1050,11 @@ test("공식 공지 API 가 실패해도 멤버 공지 알림은 그대로 간�
 
 // ---------- 감사패치 회귀 테스트 (S1 · S3 · M1) ----------
 
-test("S1: 공식 게시판 조회가 실패하면 official_ready 를 찍지 않고, 복구되면 지난 공지를 조용히 기록한 뒤 새 글만 알린다", async () => {
+test("S1·M2: 공식 게시판 조회가 실패하면 실패를 기록하지 않고, 복구돼도 officialEnabledAt 이전 글은 조용히 지나간 뒤 새 글만 알린다", async () => {
   const kv = makeKV({
-    "subs:all": JSON.stringify({ subscriptions: [sub({ types: "official" })] }),
+    "subs:all": JSON.stringify({
+      subscriptions: [sub({ types: "official", officialEnabledAt: new Date(NOW).toISOString() })],
+    }),
     "state:ready": "2026-12-13T12:00:00.000Z",
     "snap:notices": JSON.stringify({ ids: ["m1001"] }),
     "snap:live": JSON.stringify({ live: {} }),
@@ -1065,10 +1070,10 @@ test("S1: 공식 게시판 조회가 실패하면 official_ready 를 찍지 않�
   const duringOutage = recorder();
   await runWatch({ env: outageEnv, fetchImpl: outageEnv.__fetch, now: NOW, deliver: duringOutage });
   assert.equal(duringOutage.sent.length, 0);
-  assert.equal(await kv.get("state:official_ready"), null, "실패를 '이미 본 것'으로 찍지 않는다");
+  assert.equal(await kv.get("state:official_ready"), null, "전역 준비 키를 만들지 않는다");
   assert.equal((await kv.get("snap:notices", "json")).ids.includes("o-old1"), false);
 
-  // 복구: 지난 공식 공지가 그대로 내려온다 — 몰려오지 않고 조용히 기록만 한다.
+  // 복구: 켜기 전 지난 공식 공지가 그대로 내려온다 — 몰려오지 않고 조용히 기록만 한다.
   const recoveredEnv = envWith(kv, {
     "/api/notices?scope=official": officialFetch(oldPosts),
     "/api/notices": () => jsonResponse({ notices: [notice({ id: "m1001" })] }),
@@ -1078,14 +1083,13 @@ test("S1: 공식 게시판 조회가 실패하면 official_ready 를 찍지 않�
   const second = await runWatch({ env: recoveredEnv, fetchImpl: recoveredEnv.__fetch, now: NOW + 60000, deliver: duringRecovery });
   assert.equal(duringRecovery.sent.length, 0, "복구되자마자 지난 공식 공지가 쏟아지지 않는다");
   assert.equal(second.notices, 0);
-  assert.ok(await kv.get("state:official_ready"));
-  const seeded = await kv.get("snap:notices", "json");
-  assert.ok(seeded.ids.includes("o-old1"));
-  assert.ok(seeded.ids.includes("o-old2"));
+  const recovered = await kv.get("snap:notices", "json");
+  assert.ok(recovered.ids.includes("o-old1"));
+  assert.ok(recovered.ids.includes("o-old2"));
 
-  // 다음 크론에 새 공식 공지가 올라오면 한 번만 보낸다.
+  // 다음 크론에 켠 뒤 올라온 공식 공지가 생기면 한 번만 보낸다.
   const nextEnv = envWith(kv, {
-    "/api/notices?scope=official": officialFetch([officialNotice({ id: "o-new", minutesAgo: 2 }), ...oldPosts]),
+    "/api/notices?scope=official": officialFetch([officialNotice({ id: "o-new", now: NOW + 120000, minutesAgo: 1 }), ...oldPosts]),
     "/api/notices": () => jsonResponse({ notices: [notice({ id: "m1001" })] }),
     "/api/status": () => jsonResponse(statusPayload({ standby: [{ memberId: "rin" }] })),
   });
