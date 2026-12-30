@@ -4,6 +4,7 @@
 import { getNotices, getOfficialNotices, getStatus } from "./api.js";
 import { mentionPayload } from "./broadcast.js";
 import { LOGO_URL, WEBHOOK_NAME, isOfficialNotice } from "./config.js";
+import { deliveryQueue, giveUp, openSnapshots } from "./delivery.js";
 import { API_BASE, editWebhookMessage, executeWebhook } from "./discord.js";
 import { liveAlertEmbed, noticeAlertContent, noticeAlertEmbed } from "./embeds.js";
 import { truncate } from "./format.js";
@@ -19,6 +20,7 @@ import {
   normalizeSilent,
   normalizeTypes,
   readSnapshot,
+  subscriptionKey,
   writeSnapshot,
 } from "./store.js";
 
@@ -58,6 +60,7 @@ export function findNewNotices(notices, seenIds, { now = Date.now(), maxAgeMs = 
   return (notices || []).filter((notice) => {
     if (!notice || notice.id === undefined || notice.id === null) return false;
     if (seen.has(String(notice.id))) return false;
+    if (isOfficialNotice(notice) && (!Number.isFinite(notice.timestampMs) || notice.timestampMs <= 0 || notice.timestampMs > now)) return false;
     if (!notice.timestampMs) return true;
     return now - Number(notice.timestampMs) <= maxAgeMs;
   });
@@ -84,6 +87,7 @@ export function matchesSubscription(subscription, notice) {
   const types = normalizeTypes(subscription.types);
   if (isOfficialNotice(notice)) {
     if (!includesOfficialNotices(types)) return false;
+    if (subscription.officialEnabledAt !== undefined && !(notice.timestampMs > Date.parse(subscription.officialEnabledAt))) return false;
   } else {
     if (!includesCafeNotices(types)) return false;
     if (subscription.memberId && subscription.memberId !== notice.memberId) return false;
@@ -129,10 +133,7 @@ export async function ensureSnapshot(env, { fetchImpl = fetch, now = Date.now() 
   return true;
 }
 
-/**
- * 스텔라이브 공식 공지사항 옵션을 처음 켜는 순간, 지금 문어 있는 공식 공지 id 를 '이미 본 것'으로 적어 둡니다.
- * 이렇게 해 두면 옵션을 켜자마자 지난 공지가 한꺼번에 오지 않고, 켠 뒤 새로 올라온 글부터 알립니다.
- */
+/** 예전 호출자용입니다. 새 구독은 구독별 시각으로 판정하므로 전역 시드를 만들지 않습니다. */
 export async function seedOfficialNotices(env, { fetchImpl = fetch, now = Date.now() } = {}) {
   const kv = env && env.STELNOTE_KV;
   if (!kv) return false;
@@ -145,8 +146,8 @@ export async function seedOfficialNotices(env, { fetchImpl = fetch, now = Date.n
   }
   if (!data) return false;
   const snapshot = (await readSnapshot(kv, KEY.notices)) || {};
-  const ids = mergeSeenIds(snapshot.ids, data.notices);
-  await writeSnapshot(kv, KEY.notices, { ids, at: new Date(now).toISOString() });
+  const ids = mergeSeenIds(snapshot.ids, data.notices.filter((row) => row.timestampMs <= now));
+  await writeSnapshot(kv, KEY.notices, { ...snapshot, ids, at: new Date(now).toISOString() });
   await kv.put(KEY.officialReady, new Date(now).toISOString());
   return true;
 }
@@ -251,23 +252,49 @@ async function defaultPatch({ delivery, payload, fetchImpl }) {
   });
 }
 
-export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliver = defaultDeliver, patch = defaultPatch }) {
-  const kv = env && env.STELNOTE_KV;
+// 같은 isolate 내에서 같은 KV 바인딩의 중첩 실행을 막습니다. 분산 잠금은 아닙니다.
+const running = new WeakSet();
+
+export async function runWatch(options) {
+  const kv = options.env?.STELNOTE_KV;
   if (!kv) return { skipped: "no-kv" };
+  if (running.has(kv)) return { skipped: "overlap" };
+  running.add(kv);
+  try {
+    const clock = options.clock || (options.now == null ? Date.now : () => Number(options.now));
+    return await watchOnce({ ...options, now: clock(), clock });
+  } finally {
+    running.delete(kv);
+  }
+}
+
+async function watchOnce({ env, fetchImpl = fetch, now, clock, deliver = defaultDeliver, patch = defaultPatch }) {
+  const kv = env.STELNOTE_KV;
 
   // 크론이 깨어났다는 표시를 맨 앞에 남깁니다 — 뒤에서 API나 웹훅이 막혀도 "마지막 확인"이 멈추지 않게.
   // (10분에 한 번만 쓰므로 KV 쓰기 한도에는 영향이 작습니다.)
-  await touchLastWatch(kv, { now }).catch(() => {});
+  const heartbeat = await touchLastWatch(kv, { now }).catch(() => false);
 
-  const subscriptions = await listAllSubscriptions(kv);
+  const subscriptions = await listAllSubscriptions(kv, now);
   if (!subscriptions.length) {
     const seeded = await ensureSnapshot(env, { fetchImpl, now });
+    if (!seeded && heartbeat) {
+      // 구독이 모두 사라진 뒤 남은 실패 기록도 주기적으로 비웁니다.
+      const { noticeSnapshot, liveSnapshot, commit } = await openSnapshots(kv);
+      const changes = {};
+      for (const [key, snapshot] of [[KEY.notices, noticeSnapshot], [KEY.live, liveSnapshot]]) {
+        if (!snapshot.deliverQueue?.length) continue;
+        const { deliverQueue, ...rest } = snapshot;
+        changes[key] = { ...rest, at: new Date(now).toISOString() };
+      }
+      await commit(changes);
+    }
     return { skipped: "no-subscriptions", seeded };
   }
 
   const ready = await kv.get(KEY.ready);
-  const noticeSnapshot = (await readSnapshot(kv, KEY.notices)) || {};
-  const liveSnapshot = (await readSnapshot(kv, KEY.live)) || {};
+  const { noticeSnapshot, liveSnapshot, commit } = await openSnapshots(kv);
+  const previous = [...(noticeSnapshot.deliverQueue || []), ...(liveSnapshot.deliverQueue || [])];
 
   let notices = null;
   try {
@@ -294,20 +321,15 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
     status = null;
   }
 
-  if (!notices && !status && !officialNotices) return { skipped: "api-down" };
+  if (!notices && !status && !officialNotices && (!ready || !previous.length)) {
+    await commit({});
+    return { skipped: "api-down" };
+  }
 
   const memberFresh = notices ? findNewNotices(notices.notices, noticeSnapshot.ids, { now }) : [];
   // 공식 공지도 같은 스냅샷 id 목록으로 중복을 가립니다(네이버 카페 글 id 는 게시판이 달라도 서로 겹치지 않습니다).
-  // 처음 켴 때는 지난 공지를 보내지 않고 조용히 기록만 합니다.
-  const officialRows = officialNotices ? officialNotices.notices : [];
-  let officialFresh = [];
-  let officialSeed = [];
-  let officialReadyFlag = false;
-  if (wantsOfficial && officialNotices) {
-    officialReadyFlag = Boolean(await kv.get(KEY.officialReady));
-    if (officialReadyFlag) officialFresh = findNewNotices(officialRows, noticeSnapshot.ids, { now });
-    else officialSeed = officialRows;
-  }
+  const officialRows = officialNotices ? officialNotices.notices.filter(isOfficialNotice) : [];
+  const officialFresh = findNewNotices(officialRows, noticeSnapshot.ids, { now });
   const freshNotices = [...memberFresh, ...officialFresh];
   const liveRows = status ? status.members : [];
   const { starts, next } = findLiveStarts(liveRows, liveSnapshot.live);
@@ -323,9 +345,6 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
       ids: mergeSeenIds(noticeSnapshot.ids, [...memberFresh, ...(wantsOfficial && officialNotices ? officialRows : [])]),
       at: new Date(now).toISOString(),
     });
-    if (wantsOfficial && officialNotices && !officialReadyFlag) {
-      await kv.put(KEY.officialReady, new Date(now).toISOString());
-    }
     await writeSnapshot(kv, KEY.live, { live: next, at: new Date(now).toISOString() });
     await kv.put(KEY.ready, new Date(now).toISOString());
     return { seeded: true, notices: freshNotices.length, lives: starts.length };
@@ -339,6 +358,7 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
   // (이미 보낸 웹훅 메시지 제목을 PATCH 로 채워 넣습니다. 대기 글이 없으면 읽기 한 번, 쓰기는 없음)
   let pending = normalizePending(await readSnapshot(kv, KEY.pendingTimes));
   let pendingChanged = false;
+  let patchCalls = 0;
 
   const noticeById = new Map(
     ((notices && notices.notices) || []).map((row) => [String(row.id), row])
@@ -370,6 +390,7 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
           ? { content, allowed_mentions: { parse: [] }, embeds: [embed] }
           : { embeds: [embed] };
         let response = null;
+        patchCalls += 1;
         try {
           response = await patch({ delivery, payload, fetchImpl });
         } catch {
@@ -392,7 +413,7 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
 
   const deliverTo = async (subscription, payload, options = {}) => {
     const id = `${subscription.guildId}:${subscription.channelId}`;
-    if (dead.has(id)) return null;
+    if (dead.has(id)) return { dead: true };
     const ownerId =
       subscription.mentionType === "owner" && !subscription.mentionOwnerId
         ? await guildOwnerId({ guildId: String(subscription.guildId || ""), env, fetchImpl, cache: ownerCache })
@@ -404,8 +425,7 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
     try {
       response = await deliver({ subscription, payload: sendable, fetchImpl, ...deliverOptions });
     } catch {
-      result.failed += 1;
-      return null;
+      response = null;
     }
     if (response && response.ok) {
       return { ...response, mentionText: mentionTextFor(subscription, ownerId) };
@@ -414,27 +434,35 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
     if (code === 404 || code === 401 || code === 403) {
       // 채널이 사라졌거나 웹훅이 지워졌습니다 — 구독을 정리합니다.
       dead.add(id);
-      await deleteSubscription(kv, subscription.guildId, subscription.channelId).catch(() => {});
-      result.removed += 1;
-      return null;
+      try {
+        const latest = await kv.get(subscriptionKey(subscription.guildId, subscription.channelId), "json");
+        if (!latest || latest.webhookId === subscription.webhookId) {
+          await deleteSubscription(kv, subscription.guildId, subscription.channelId);
+          result.removed += 1;
+        }
+      } catch {
+        console.warn("watch_dead_cleanup_failed", { id, status: code });
+      }
+      return { dead: true, status: code };
     }
     result.failed += 1;
-    return null;
+    return { status: code, retryAfterMs: response?.retryAfterMs, body: response?.body };
   };
 
   let pendingAdded = false;
-  const ordered = freshNotices.slice().sort((a, b) => (a.timestampMs || 0) - (b.timestampMs || 0));
-  for (const notice of ordered) {
-    const payload = alertPayload(noticeAlertEmbed(notice), noticeAlertContent(notice));
-    for (const subscription of subscriptions) {
-      if (!matchesSubscription(subscription, notice)) continue;
-      const response = await deliverTo(subscription, payload, { wait: true, kind: "cafe" });
-      if (!response) continue;
+  const queue = deliveryQueue(previous, now, clock, patchCalls);
+  const slots = new Map(subscriptions.map((sub) => [`${sub.guildId}:${sub.channelId}`, sub]));
+  const attempt = async (job, subscription, pause = false) => {
+    const response = await queue.send(job, subscription, deliverTo, pause);
+    if (!response) return;
+    if (job.kind === "live") {
+      result.lives += 1;
+    } else {
       result.notices += 1;
-      if (!needsTimeFollowUp(notice) || !response.messageId) continue;
-      let entry = pending.find((row) => String(row.noticeId) === String(notice.id));
+      if (!job.followUp || !response.messageId) return;
+      let entry = pending.find((row) => String(row.noticeId) === String(job.eventId));
       if (!entry) {
-        entry = { noticeId: String(notice.id), memberId: notice.memberId || null, createdAt: Number(now), deliveries: [] };
+        entry = { noticeId: String(job.eventId), memberId: job.memberId || null, createdAt: Number(now), deliveries: [] };
         pending.push(entry);
       }
       entry.deliveries.push({
@@ -447,37 +475,79 @@ export async function runWatch({ env, fetchImpl = fetch, now = Date.now(), deliv
       });
       pendingAdded = true;
     }
+  };
+
+  for (const job of previous) {
+    const subscription = slots.get(`${job.guildId}:${job.channelId}`);
+    let pause = false;
+    if (job.kind === "live") {
+      pause = !status || status.failures?.some((row) => row.kind === "live" && row.memberId === job.memberId);
+      if (!pause && next[job.memberId] !== job.marker) {
+        giveUp(job, "live_changed");
+        continue;
+      }
+      if (!allowsLiveAlert(subscription) || (subscription?.memberId && subscription.memberId !== job.memberId)) {
+        giveUp(job, "filter");
+        continue;
+      }
+    } else if (subscription && !matchesSubscription(subscription, job.filter)) {
+      giveUp(job, "filter");
+      continue;
+    }
+    await attempt(job, subscription, pause);
+  }
+
+  function target(subscription) {
+    const { guildId, channelId, webhookId } = subscription;
+    return { guildId, channelId, webhookId, attempts: 0, nextAt: now, lastStatus: 0, outcome: "deferred" };
+  }
+
+  const ordered = freshNotices.slice().sort((a, b) => (a.timestampMs || 0) - (b.timestampMs || 0));
+  for (const notice of ordered) {
+    const payload = alertPayload(noticeAlertEmbed(notice), noticeAlertContent(notice));
+    const { id, memberId, timestampMs, isImportant, source, menuId, menuName } = notice;
+    const filter = { id, memberId, timestampMs, isImportant, source, menuId, menuName };
+    const expiresAt = Math.min(Number(timestampMs) || now, now) + NOTICE_MAX_AGE_MS;
+    for (const subscription of subscriptions) {
+      if (!matchesSubscription(subscription, notice)) continue;
+      await attempt({
+        ...target(subscription), kind: "cafe", eventId: String(id), memberId, filter, payload,
+        followUp: needsTimeFollowUp(notice), expiresAt,
+      }, subscription);
+    }
   }
 
   for (const row of starts) {
     const openedAt = row.live && row.live.openedAt ? Date.parse(row.live.openedAt) : NaN;
     if (Number.isFinite(openedAt) && now - openedAt > LIVE_ALERT_MAX_AGE_MS) continue;
     const payload = alertPayload(liveAlertEmbed(row, { now }));
+    const marker = next[row.memberId];
+    const expiresAt = (Number.isFinite(openedAt) ? Math.min(openedAt, now) : now) + LIVE_ALERT_MAX_AGE_MS;
     for (const subscription of subscriptions) {
       if (!allowsLiveAlert(subscription)) continue;
       if (subscription.memberId && subscription.memberId !== row.memberId) continue;
-      if (await deliverTo(subscription, payload, { kind: "live" })) result.lives += 1;
+      await attempt({
+        ...target(subscription), kind: "live", eventId: `${row.memberId}:${marker}`,
+        memberId: row.memberId, marker, payload, expiresAt,
+      }, subscription);
     }
   }
 
+  // 같은 이벤트의 발견 기록과 실패 대상을 하나의 put으로 확정합니다.
+  const changes = {};
+  const at = new Date(now).toISOString();
+  const cafe = queue.remaining("cafe", dead);
+  const live = queue.remaining("live", dead);
+  if (freshNotices.length || !sameJson(cafe, noticeSnapshot.deliverQueue || [])) {
+    const ids = mergeSeenIds(noticeSnapshot.ids, freshNotices);
+    changes[KEY.notices] = { ids, at, ...(cafe.length ? { deliverQueue: cafe } : {}) };
+  }
+  if ((status && !sameJson(liveSnapshot.live, next)) || !sameJson(live, liveSnapshot.deliverQueue || [])) {
+    changes[KEY.live] = { live: status ? next : liveSnapshot.live || {}, at, ...(live.length ? { deliverQueue: live } : {}) };
+  }
+  await commit(changes);
   if (pendingChanged || pendingAdded) {
-    await writeSnapshot(kv, KEY.pendingTimes, { items: pending, at: new Date(now).toISOString() });
-  }
-
-  // 새 글이 없으면 본 글 목록도 그대로라 다시 쓰지 않습니다(KV 쓰기 한도).
-  // 공식 공지를 처음 켴 때 본 id 들(officialSeed)도 함께 기록합니다.
-  const snapshotAdd = [...freshNotices, ...officialSeed];
-  if (snapshotAdd.length > 0) {
-    await writeSnapshot(kv, KEY.notices, {
-      ids: mergeSeenIds(noticeSnapshot.ids, snapshotAdd),
-      at: new Date(now).toISOString(),
-    });
-  }
-  if (wantsOfficial && officialNotices && !officialReadyFlag) {
-    await kv.put(KEY.officialReady, new Date(now).toISOString());
-  }
-  if (status && !sameJson(liveSnapshot.live, next)) {
-    await writeSnapshot(kv, KEY.live, { live: next, at: new Date(now).toISOString() });
+    await writeSnapshot(kv, KEY.pendingTimes, { items: pending, at });
   }
 
   return result;

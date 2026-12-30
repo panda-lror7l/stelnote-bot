@@ -54,7 +54,7 @@ import {
   setupEmbed,
   statusEmbed,
 } from "./embeds.js";
-import { ensureSnapshot, seedOfficialNotices, withSilent } from "./watch.js";
+import { ensureSnapshot, withSilent } from "./watch.js";
 import { collectHealth, dashboardPayload } from "./dashboard.js";
 import { REPORT_CHOICES, REPORT_BODY_MAX, REPORT_BODY_MIN, reportCommand, reportStatusAdminCommand, reportStatusCommand } from "./report.js";
 import { replyCommand } from "./reply.js";
@@ -504,7 +504,6 @@ function setupNotice({ env, kv, interaction, fetchImpl, now, guildId, options, r
   const memberPick = normalizeMemberFilter(memberRaw);
   // `전체`를 직접 골랐으면 전체, 비웠으면 기존 설정 유지, 고른 멤버가 있으면 그 멤버만 받습니다.
   const memberAll = Boolean(memberRaw) && !memberPick;
-  const importantOnly = Boolean(options["중요만"]);
   const typeOption = options["종류"] === undefined ? null : String(options["종류"]);
   const mentionOption = options["멘션"] === undefined || options["멘션"] === null ? "" : String(options["멘션"]);
   const roleOption = options["역할"] ? String(options["역할"]) : "";
@@ -545,6 +544,8 @@ function setupNotice({ env, kv, interaction, fetchImpl, now, guildId, options, r
     work: async () => {
       try {
         const previous = await getSubscription(kv, guildId, channelId);
+        const importantOnly = options["중요만"] === undefined
+          ? Boolean(previous?.importantOnly) : Boolean(options["중요만"]);
 
         // 멘션: 비우면 기존 설정 유지(처음엔 없음), 역할만 골랐으면 역할 멘션으로 봅니다.
         const previousMentionType = previous && MENTION_TYPES.includes(previous.mentionType) ? previous.mentionType : "none";
@@ -613,6 +614,9 @@ function setupNotice({ env, kv, interaction, fetchImpl, now, guildId, options, r
           memberId,
           importantOnly,
           types,
+          officialEnabledAt: includesOfficialNotices(types)
+            ? (previous && includesOfficialNotices(previous.types) && previous.officialEnabledAt) || new Date(now).toISOString()
+            : undefined,
           silent,
           mentionType,
           mentionRoleId,
@@ -639,10 +643,6 @@ function setupNotice({ env, kv, interaction, fetchImpl, now, guildId, options, r
 
         // 첫 구독이면 지금 글들을 '이미 본 것'으로 적어 두어 지난 글이 몰려가지 않게 합니다.
         await ensureSnapshot(env, { fetchImpl, now });
-        // 공식 공지사항 옵션을 켰으면 지금 있는 공식 공지들도 '이미 본 것'으로 적어 둡니다.
-        if (includesOfficialNotices(types)) {
-          await seedOfficialNotices(env, { fetchImpl, now });
-        }
 
         // /서버현황 2페이지 기록 — 설정했다는 사실만 남깁니다(웹훅 주소·토큰은 넣지 않습니다).
         const channelName = channel && channel.name ? String(channel.name) : "";

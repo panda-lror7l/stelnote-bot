@@ -12,12 +12,13 @@
 
 export const KEY = {
   ready: "state:ready",
+  deliveryRecovery: "state:deliver_recovery",
   notices: "snap:notices",
   live: "snap:live",
   subs: "subs:all",
   lastWatch: "state:last_watch",
   pendingTimes: "state:pending_time",
-  officialReady: "state:official_ready",
+  officialReady: "state:official_ready", // 구버전 구독의 최초 기준 시각으로만 사용
 };
 
 const SUB_PREFIX = "sub:";
@@ -72,7 +73,24 @@ export function subscriptionKey(guildId, channelId) {
 
 export async function getSubscription(kv, guildId, channelId) {
   const raw = await kv.get(subscriptionKey(guildId, channelId), "json");
-  return raw && raw.channelId ? raw : null;
+  if (!raw?.channelId) return null;
+  return (await withOfficialTime(kv, [raw]))[0];
+}
+
+function validTime(value) {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}T/.test(value) && Number.isFinite(Date.parse(value));
+}
+
+// 예전 구독만 읽을 때 보정합니다. 개별 키·색인에는 다음 설정 저장 때 함께 기록합니다.
+async function withOfficialTime(kv, rows, now = Date.now()) {
+  const legacy = (row) => includesOfficialNotices(row.types) && !validTime(row.officialEnabledAt);
+  if (!rows.some(legacy)) return rows;
+  let cutoff = await kv.get(KEY.officialReady);
+  if (!validTime(cutoff)) {
+    cutoff = new Date(now).toISOString();
+    await kv.put(KEY.officialReady, cutoff);
+  }
+  return rows.map((row) => legacy(row) ? { ...row, officialEnabledAt: cutoff } : row);
 }
 
 function isUsable(value) {
@@ -125,6 +143,9 @@ export async function saveSubscription(kv, subscription) {
     mentionOwnerId: "",
     createdAt: subscription.createdAt || new Date().toISOString(),
   };
+  if (includesOfficialNotices(record.types) && validTime(subscription.officialEnabledAt)) {
+    record.officialEnabledAt = subscription.officialEnabledAt;
+  }
   if (record.mentionType === "role" && subscription.mentionRoleId) {
     record.mentionRoleId = String(subscription.mentionRoleId);
     // `/서버현황` 이 다른 서버에 역할 이름을 보여 줄 수 있게 이름도 함께 둡니다(id 만으로는 읽을 수 없어서).
@@ -164,8 +185,8 @@ export async function listGuildSubscriptions(kv, guildId) {
     .sort((a, b) => String(a.channelId).localeCompare(String(b.channelId)));
 }
 
-export async function listAllSubscriptions(kv) {
-  return (await readSubscriptionIndex(kv)).filter(isUsable);
+export async function listAllSubscriptions(kv, now = Date.now()) {
+  return withOfficialTime(kv, (await readSubscriptionIndex(kv)).filter(isUsable), now);
 }
 
 export async function countSubscriptions(kv) {

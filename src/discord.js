@@ -226,6 +226,21 @@ export async function executeWebhook({ webhookId, webhookToken, payload, fetchIm
     body: JSON.stringify(payload),
   });
   let messageId = null;
+  if (response?.status === 429) {
+    let data;
+    try {
+      data = await response.json();
+    } catch {
+      // 프록시가 JSON 대신 빈 응답을 보낼 수 있어 헤더도 확인합니다.
+    }
+    const header = (name) => response.headers?.get?.(name);
+    const seconds = [header("Retry-After"), data?.retry_after]
+      .filter((value) => typeof value === "number" || (typeof value === "string" && value.trim()))
+      .map(Number).filter((n) => Number.isFinite(n) && n > 0);
+    const retryAfterMs = seconds.length ? Math.ceil(Math.max(...seconds) * 1000) : null;
+    const global = data?.global === true || header("X-RateLimit-Global") === "true" || header("X-RateLimit-Scope") === "global";
+    return { ok: false, status: 429, messageId, retryAfterMs, body: { global } };
+  }
   if (wait && response && response.ok) {
     try {
       const body = await response.json();
