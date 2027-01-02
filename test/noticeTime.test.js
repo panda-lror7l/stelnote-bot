@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   extractBroadcastTime,
+  hasTodayBroadcastSignal,
   isDayOffNotice,
   isDayOffText,
   noticeBroadcastTime,
@@ -168,4 +169,44 @@ test("멤버 이름을 주면 시각보다 앞에 두고, 없으면 시각만 �
 test("발송 뒤 시각을 기다릴 글이면 알림 제목에 시각이 없다", () => {
   assert.equal(noticeTimeLabel({ title: "오늘은 아무래도", preview: null, previewLocked: true, scheduleHint: null }), null);
   assert.ok(noticeTimeLabel({ title: "오늘은 아무래도", preview: null, previewLocked: true, scheduleHint: "18:20 · 저챗" }));
+});
+
+test("오늘 방송과 다른 날 휴방이 섞인 린 공지는 방송 시각·예정 휴방을 보여 준다 (R-1007)", () => {
+  const rin = {
+    memberId: "rin",
+    memberName: "아오쿠모 린",
+    title: "오늘 방송! + 휴방 공지!",
+    preview:
+      "오후 9시에 옵니다!\n\n14명을 위한 편지를 써볼게요 하하하\n\n그리고 이번주는 6일이 아닌 4,5일 이렇게 휴방이\n\n될 것 같습니다!!\n\n참고 부탁해요오오오옷!!!!\n\n구러면 좀 이따 봐요 쿠리미들~",
+    broadcastTime: "21:00",
+    dayOff: false,
+    dayOffLabel: "4,5일 휴방",
+    tags: ["예정 휴방", "공지"],
+  };
+  assert.equal(isDayOffNotice(rin), false, "API 의 오늘 기준 dayOff=false 를 믿는다");
+  assert.equal(noticeDayOffLabel(rin), "4,5일 휴방");
+  assert.equal(noticeTimeLabel(rin), "⏰ 21:00 방송 · 😴 4,5일 휴방");
+  assert.equal(noticeTitleWithTime(rin.title, rin, "아오쿠모 린"), "아오쿠모 린 · ⏰ 21:00 방송 · 😴 4,5일 휴방 · 오늘 방송! + 휴방 공지!");
+});
+
+test("API 판정이 없을 때도 오늘 방송과 다른 날 휴방이 섞이면 오늘 휴방으로 보지 않는다", () => {
+  assert.equal(hasTodayBroadcastSignal("오늘 방송! + 휴방 공지!"), true);
+  assert.equal(hasTodayBroadcastSignal("오후 9시에 옵니다! 4,5일은 휴방이에요"), true);
+  assert.equal(hasTodayBroadcastSignal("좀 이따 봐요 쿠리미들~"), true);
+  assert.equal(hasTodayBroadcastSignal("오늘은 휴방입니다"), false);
+  assert.equal(hasTodayBroadcastSignal("내일 8시에 옵니다"), false);
+
+  const mixed = {
+    title: "오늘 방송! + 휴방 공지!",
+    preview: "오후 9시에 옵니다!\n\n그리고 이번주는 6일이 아닌 4,5일 이렇게 휴방이 될 것 같습니다!!\n\n구러면 좀 이따 봐요 쿠리미들~",
+    tags: ["예정 휴방", "공지"],
+  };
+  assert.equal(isDayOffNotice(mixed), false);
+  // 태그가 없어도 본문에 오늘 방송 신호가 있으면 오늘 휴방이 아닙니다.
+  assert.equal(isDayOffNotice({ title: "오늘 방송! + 휴방", preview: "오후 9시에 옵니다! 4,5일은 휴방이에요" }), false);
+  assert.equal(noticeTimeLabel({ title: "오늘 방송! + 휴방", preview: "오후 9시에 옵니다! 4,5일은 휴방이에요" }), "⏰ 21:00 방송");
+  // 진짜 오늘 휴방은 그대로 오늘 휴방입니다.
+  assert.equal(isDayOffNotice({ title: "오늘은 휴방입니다" }), true);
+  assert.equal(isDayOffNotice({ title: "오늘 방송은 휴방입니다" }), true);
+  assert.equal(isDayOffNotice({ title: "휴방 공지! ㅠㅠ", preview: "오늘 생각보다 일이 많아서 오늘 못 오게될 것 같슙니다" }), true);
 });

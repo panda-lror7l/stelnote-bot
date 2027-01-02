@@ -367,6 +367,24 @@ test("공지 알림 배너 문구에 방송 시각·휴방을 붙이고 제목�
   });
   assert.equal(noticeAlertEmbed(rin).title, "오늘 방송!");
   assert.equal(noticeAlertContent(rin), "☁️ 아오쿠모 린 · ⏰ 19:00 방송 · 😴 18~20일 휴방");
+
+  // R-1007: 오늘 방송 + 다른 날 휴방이 섞인 린 공지 — 오늘 휴방이 아니라 방송 시각과 예정 휴방 배지를 보여 줍니다.
+  const mixed = notice({
+    id: 4107,
+    memberId: "rin",
+    memberName: "아오쿠모 린",
+    title: "오늘 방송! + 휴방 공지!",
+    preview:
+      "오후 9시에 옵니다!\n\n14명을 위한 편지를 써볼게요 하하하\n\n그리고 이번주는 6일이 아닌 4,5일 이렇게 휴방이\n\n될 것 같습니다!!\n\n참고 부탁해요오오오옷!!!!\n\n구러면 좀 이따 봐요 쿠리미들~",
+    broadcastTime: "21:00",
+    dayOff: false,
+    dayOffLabel: "4,5일 휴방",
+    tags: ["예정 휴방", "공지"],
+  });
+  const mixedEmbed = noticeAlertEmbed(mixed);
+  assert.equal(mixedEmbed.title, "오늘 방송! + 휴방 공지!");
+  assert.equal(noticeAlertContent(mixed), "☁️ 아오쿠모 린 · ⏰ 21:00 방송 · 😴 4,5일 휴방");
+  assert.ok(mixedEmbed.description.endsWith("`예정 휴방` `공지`"));
 });
 
 test("배너 문구는 시간·휴방 정보가 없으면 멤버 이름 · 새 공지로 채운다", () => {

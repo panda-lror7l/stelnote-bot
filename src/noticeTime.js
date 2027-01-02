@@ -14,6 +14,16 @@ const KOREAN_TIME = new RegExp(
 const COLON_TIME = new RegExp(`${MERIDIEM}?\\s*(?<![\\d:])(\\d{1,2}):(\\d{2})(?!\\d)`, "g");
 const DAY_OFF = /휴방|휴뱅|류방|결방|쉬어\s*(?:가|갑|갈|려|요)|쉬는\s*날|쉽니다|쉴게요|쉬어요/;
 
+// 오늘 방송을 확정하는 표현 — 날짜 없는 휴방 언급이 있어도 오늘 방송이 잡혀 있으면
+// 그 휴방은 다른 날·향후 이야기로 보고 오늘 휴방으로 세지 않습니다.
+const TODAY_DAY_OFF_PHRASE = /(?:오늘|오눌)[^\n.!?。]{0,8}(?:휴방|휴뱅|류방|결방|쉬어|쉴\s*게|쉽니다|쉬는\s*날)/;
+const TODAY_BROADCAST_WORD = /(?:오늘|오눌)[^\n.!?。]{0,6}(?:방송|라이브)/;
+const LATER_TODAY = /(?:좀\s*)?이따(?:가)?[^\n.!?。]{0,4}(?:봐|봬|만나|올게|갈게)/;
+const BROADCAST_AFTER_TIME = new RegExp(
+  "^\\s*(?:쯤)?\\s*(?:에|부터)?\\s*(?:[^\\n.!?。]{0,12})?(?:옵니다|옵니당|와요|와용|와영|올게요|올게용|올게|오깨요|오께요|오겠습니다|오겠숩니다|봬요|봬용|봐요|봐용|만나요|만나용|켤게요|켤게용|킬게요|킬게용|켜요|켜용|켜겠|방송합니다|방송할게요|방송할게용|시작합니다|시작할게요|갑니다|갑니당|어겠숩니다)"
+);
+const OTHER_DAY_BEFORE_TIME = /(?:내일|모레|글피|다음\s*주|다다음\s*주|이번\s*주|요일|주말|\d{1,2}\s*월\s*\d{1,2}\s*일|\d{1,2}\s*일)/;
+
 function toClock(meridiem, rawHour, hour, minute) {
   if (!Number.isInteger(hour) || !Number.isInteger(minute)) return null;
   if (minute < 0 || minute > 59) return null;
@@ -97,6 +107,41 @@ export function isDayOffText(text) {
   return DAY_OFF.test(String(text || ""));
 }
 
+function sentenceStartBefore(text, index) {
+  for (let i = index - 1; i >= 0; i--) {
+    if (".!?。\n".includes(text[i])) return i + 1;
+  }
+  return 0;
+}
+
+/** 제목·본문이 오늘 방송을 확정하는지 — "오늘 방송", "오후 9시에 옵니다/봬요/켜요", "좀 이따 봐요". */
+export function hasTodayBroadcastSignal(text) {
+  const value = String(text || "");
+  if (!value) return false;
+  if (TODAY_BROADCAST_WORD.test(value)) return true;
+  if (LATER_TODAY.test(value)) return true;
+  const times = [...collectTimes(value, KOREAN_TIME), ...collectTimes(value, COLON_TIME)].sort(
+    (a, b) => a.index - b.index
+  );
+  for (const time of times) {
+    const after = value.slice(time.end, time.end + 32);
+    if (!BROADCAST_AFTER_TIME.test(after)) continue;
+    // 같은 문장 앞쪽에 다른 날을 가리키는 말이 있으면 오늘 방송으로 보지 않습니다. (예: "내일 8시에 옵니다")
+    const before = value.slice(sentenceStartBefore(value, time.index), time.index);
+    if (OTHER_DAY_BEFORE_TIME.test(before)) continue;
+    return true;
+  }
+  return false;
+}
+
+/** 제목·본문만 보고 오늘 휴방인지. "오늘 방송" 과 다른 날 휴방이 섞이면 오늘 휴방이 아닙니다. */
+function looksLikeTodayDayOff(text) {
+  const value = String(text || "");
+  if (!isDayOffText(value)) return false;
+  if (TODAY_DAY_OFF_PHRASE.test(value)) return true;
+  return !hasTodayBroadcastSignal(value);
+}
+
 function tagsOf(notice) {
   return Array.isArray(notice && notice.tags) ? notice.tags : [];
 }
@@ -109,7 +154,9 @@ export function isDayOffNotice(notice) {
   if (notice.dayOff === false) return false;
   const tags = tagsOf(notice);
   if (tags.includes("휴방") || tags.includes("결방")) return true;
-  return [notice.title, notice.preview, notice.scheduleHint].some((text) => isDayOffText(text));
+  // 오늘 방송과 다른 날 휴방이 섞인 글의 배지입니다.
+  if (tags.includes("예정 휴방") || tags.includes("예정 결방")) return false;
+  return [notice.title, notice.preview, notice.scheduleHint].some((text) => looksLikeTodayDayOff(text));
 }
 
 function isCancelOnly(notice) {
